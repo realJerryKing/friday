@@ -1,0 +1,75 @@
+# 运行架构与接口
+
+[返回总览](../README.md) · 以下是拟议接口，不是已实现的 SDK。
+
+## 两个进程，两条独立通道
+
+```mermaid
+flowchart LR
+  M[会议平台] --> B[独立参会适配器]
+  B -->|平台转写或授权音频经云 ASR| E[会议事件]
+  E --> D[(SQLite)]
+  E --> S[后台摘要与 Pi 工具任务]
+  S --> C[主持台预览]
+  H[主持人麦克风] --> A[流式 ASR API]
+  A --> R[桌面指令路由]
+  C --> R
+  R -->|明确口令| X[权限与状态校验]
+  R -->|模糊请求| L[单次模型调用或 Pi]
+  L -->|候选动作| X
+  X --> T[展示页 / PPT / 音乐 / OBS]
+  T -->|实际状态与切题时间| E
+```
+
+**Server** 承担入会、事件归一、存储、摘要和复杂任务。**Desktop** 常驻主持人电脑，负责语音输入、快捷键、控制台、展示和工具执行。两者可同机，也可将会议浏览器放在隔离的 Linux 环境中。桌面端主动发起经认证的加密连接；简单口令无需经过远端 Server。音频只按已授权的用途和范围传输。
+
+建议 TypeScript + Node.js、pnpm workspace、Fastify、WebSocket、React + Vite、SQLite。先做进程内类型化事件总线，不引入分布式队列。浏览器实例与阻塞式桌面调用独立运行，不能阻塞指令分发。
+
+## 入会能力逐项声明
+
+| 适配器 | 方案 | 必须验证 |
+| --- | --- | --- |
+| 飞书 | [开源 CLI](https://github.com/larksuite/cli) 的 `vc +meeting-join --as bot`；用返回的长会议 ID 增量读取 `+meeting-events`，保存游标 | 应用发布与权限、等候室、`transcript_received` 可用性、延迟、发言人字段；独立音频输出未知 |
+| Zoom | 对开源浏览器参会组件二次开发，隔离 Chromium、Playwright、虚拟显示和音频 | 首先确认平台规则和组织许可，再验证可见身份、中文转写与断线恢复。不能把媒体流当作独立入会 |
+| Meet / Teams | 复用浏览器运行环境，各自实现入会和状态识别 | 分别验证身份、权限、媒体和版本兼容性 |
+| 腾讯会议 | 待调研允许的官方接入方式 | 未验证前不承诺独立入会 |
+
+入会状态：`idle → joining → waiting/admitted → active → leaving → ended`。被拒绝、被移除或凭据失效时停止，不绕过审批。单独报告入会、转写、控制和发言状态。当前 [Zoom Meeting SDK 使用说明](https://developers.zoom.us/docs/meeting-sdk/web/client-view.md) 不支持用普通 SDK 搭建 AI 记事员，浏览器路径也须另行确认资格。
+
+```ts
+type Capability = 'transcript' | 'audioIn' | 'chatRead' | 'chatWrite' | 'speak' | 'share';
+interface MeetingAdapter {
+  join(invite: string, signal: AbortSignal): Promise<{ session: string; caps: Capability[] }>;
+  events(cursor?: string): AsyncIterable<MeetingEvent>;
+  leave(): Promise<void>;
+}
+type MeetingEvent = {
+  session: string; eventId: string; atMs: number; receivedMs: number;
+  kind: 'transcript' | 'chat' | 'topic' | 'connection' | 'gap';
+  segmentId?: string; revision?: number; final?: boolean;
+  speakerId?: string; text?: string; topicId?: string;
+};
+```
+
+按会话和事件 ID 去重，按片段版本修订。草稿只用于预取，最终文本进入纪要。根据发言时间与实际切题时间关联议题，而非根据转写抵达时的页面；跨题或时间不可靠时标为待核。断线后从游标补齐，不支持补齐时明确标记缺口。
+
+## 智能决策与桌面执行
+
+优先评估 [Pi](https://github.com/earendil-works/pi) 的 `@earendil-works/pi-ai` 和 `@earendil-works/pi-agent-core`（调研基线 1.11.0，MIT）。只嵌入模型和 Agent 库，不加载编程工具、终端 UI 或通用 Shell。模型供应商按流式能力、中文术语、延迟、成本和数据政策选定。
+
+| 请求 | 执行路径 |
+| --- | --- |
+| 下一页、降低音量、休息三分钟 | 已确认 ASR 文本 → 本地规则 → 执行器，零 LLM 请求 |
+| 回到讨论企业选人的那一页 | 先查页标题和别名；不唯一时给模型最小候选集，只返回合法目标 ID，歧义未消除则询问 |
+| 比较上次讨论和今天的分歧 | Pi 在授权范围内检索、核对原文、给出引用，默认只在主持台显示 |
+
+工具只接受有类型的动作，如 `presentation.goto(8)`、`music.fadeOut(3000)`、`timer.start(180)`。桌面执行优先用网页接口、PowerPoint COM、播放器 IPC 或 OBS WebSocket；其次用 UI Automation 和限定窗口的按键。视觉 Computer Use 仅在授权后处理陌生界面，截图限目标窗口，发送前确认范围。不可确认目标时不向当前焦点盲发按键。
+
+执行信封包含 `session, deviceId, commandId, epoch, expectedState, expiresAt, action, args`。只接受当前配对会话与授权窗口；参数、音量和页码有界。手动接管增加 epoch，旧指令全部失效。先读状态再提交，返回实际页码；超时先核对状态，不盲重试相对翻页。区分 PPT 的下一动画与下一张幻灯片。
+
+## 授权与数据
+
+- 会议转写、共享内容和聊天不具备控制权。唤醒词也不是身份认证；建议首版按键开启主持人口令，避免扬声器回放误触发。
+- 全程语音模式会把唤醒前音频也送到 ASR 服务，需单独同意并持续显示状态。全会记录与主持人口令分别可停。暂停时停止对应采集和发送，取消待处理任务，恢复时不补抓暂停区间；不声称已关闭平台自身录制。
+- 默认不保存原始音频。逐字稿和纪要按会议隔离，配置保存期限和删除入口。跨会检索只使用明确授权的资料，日志不写正文、令牌或会议口令。
+- 未来独立发言：完整短句流式送 TTS → 机器人自己的音频输出；平台必须支持。被打断时取消生成并清空播放缓冲，避免自听。主持端播放音乐不等于机器人独立发言。
