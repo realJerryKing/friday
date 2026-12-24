@@ -1,0 +1,3 @@
+{"id":"a","type":"speech","segment":"S1","revision":1,"atMs":1500,"speaker":"甲","text":"只看学历。"}
+{"id":"b","type":"speech","segment":"S2","revision":1,"atMs":5200,"speaker":"乙","text":"项目评审如何验证个人贡献？"}
+{"id":"c","type":"speech","segment":"S1","revision":2,"atMs":1500,"speaker":"甲","text":"不只看学历，还看项目。"}

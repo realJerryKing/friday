@@ -13,7 +13,7 @@ const time = (n: unknown): n is number => typeof n === 'number' && Number.isSafe
 
 // Fixture order = arrival order. Only speech can arrive late. All controls are
 // synthetic host events; never interpret speech text as a command.
-function parseEvent(raw: unknown): Event {
+export function parseEvent(raw: unknown): Event {
   check(raw && typeof raw === 'object', 'Invalid event');
   const o = raw as Record<string, unknown>;
   const { id, atMs, type, topic, speaker, text, revision, segment } = o;
@@ -34,11 +34,10 @@ function parseEvent(raw: unknown): Event {
   }
 }
 
-export function replay(input: unknown) {
+export function session(input: unknown) {
   check(input && typeof input === 'object', 'Invalid fixture');
-  const { title, agenda, events } = input as Record<string, unknown>;
+  const { title, agenda } = input as Record<string, unknown>;
   check(label(title) && Array.isArray(agenda) && agenda.length && agenda.every(label), 'Invalid meeting');
-  check(Array.isArray(events), 'Missing events');
   const seen = new Set<string>();
   const segments = new Map<string, Segment>();
   const changes: Change[] = [];
@@ -46,20 +45,20 @@ export function replay(input: unknown) {
   const gaps: Span[] = [];
   let paused = false, stopped = false, clock = 0;
 
-  for (const raw of events) {
-    if (stopped) break;
+  const accept = (raw: unknown) => {
+    if (stopped) return;
     const e = parseEvent(raw);
-    if (seen.has(e.id)) continue;
+    if (seen.has(e.id)) return;
     seen.add(e.id);
     if (e.type === 'speech') {
       const old = segments.get(e.segment);
-      if (paused && !old) continue;
-      if (gaps.some(g => e.atMs >= g.start && e.atMs < (g.end ?? Infinity))) continue;
-      if (old && e.revision <= old.revision) continue;
+      if (paused && !old) return;
+      if (gaps.some(g => e.atMs >= g.start && e.atMs < (g.end ?? Infinity))) return;
+      if (old && e.revision <= old.revision) return;
       check(!old || old.atMs === e.atMs, 'Revision changed segment time');
       segments.set(e.segment, e);
       clock = Math.max(clock, e.atMs);
-      continue;
+      return e;
     }
     check(e.atMs >= clock, 'Out-of-order control');
     clock = e.atMs;
@@ -84,17 +83,29 @@ export function replay(input: unknown) {
     }
   }
 
-  // A pause can arrive after speech with the same timestamp.
-  const excluded = new Set(gaps.filter(g => g.end !== g.start).map(g => g.start));
-  for (const [id, s] of segments) if (excluded.has(s.atMs)) segments.delete(id);
-  // Merge the ordered timelines once; repeated visits belong to the same topic.
-  let cursor = 0, topic = 1;
-  const rows = [...segments.values()].sort((a,b) => a.atMs - b.atMs).map(s => {
-    while (cursor < changes.length && changes[cursor].atMs <= s.atMs) topic = changes[cursor++].topic;
-    return { ...s, topic };
-  });
-  const status = stopped ? 'stopped' : paused ? 'paused' : 'active';
-  return { shared: { title, agenda, status, currentTopic: changes.at(-1)?.topic ?? 1, gaps, rows }, marks: marks.filter(m => segments.has(m.segment)) };
+  const snapshot = () => {
+    // A pause can arrive after speech with the same timestamp.
+    const excluded = new Set(gaps.filter(g => g.end !== g.start).map(g => g.start));
+    const visible = [...segments.values()].filter(s => !excluded.has(s.atMs));
+    // Merge the ordered timelines once; repeated visits belong to the same topic.
+    let cursor = 0, topic = 1;
+    const rows = visible.sort((a,b) => a.atMs - b.atMs).map(s => {
+      while (cursor < changes.length && changes[cursor].atMs <= s.atMs) topic = changes[cursor++].topic;
+      return { ...s, topic };
+    });
+    const status = stopped ? 'stopped' : paused ? 'paused' : 'active';
+    const shared = { title, agenda: [...agenda], status, currentTopic: changes.at(-1)?.topic ?? 1, gaps: gaps.map(g => ({...g})), rows };
+    return { shared, marks: marks.filter(m => !excluded.has(segments.get(m.segment)!.atMs)).map(m => ({...m})) };
+  }
+  return { accept, snapshot };
+}
+
+export function replay(input: unknown) {
+  const meeting = session(input);
+  const events = (input as Record<string, unknown>).events;
+  check(Array.isArray(events), 'Missing events');
+  for (const raw of events) meeting.accept(raw);
+  return meeting.snapshot();
 }
 
 type Shared = ReturnType<typeof replay>['shared'];
