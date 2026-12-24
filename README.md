@@ -16,6 +16,12 @@ Friday 是为人与人协作而设计的 AI Agent，从会议开始。每个人�
 
 | 想了解什么 | 从这里开始 |
 | --- | --- |
+| 为什么做 Friday？哪些是决策，哪些还需验证？ | [产品定义与路线图](docs/vision.md) |
+| 人如何调用、接管和停止 Friday？ | [交互、安全与任务契约](docs/interaction.md) |
+| 如何让不同人的 Agent 一起参会？ | [部署和协作边界](docs/collaboration.md) |
+| 如何长期保存、更正、检索和忘记？ | [开放记忆设计](docs/memory.md) |
+| 如何在长会中持续理解而不耗尽预算？ | [运行机制与评测](docs/runtime.md) |
+| 怎样教会 Friday 新方法并与社区分享？ | [技能、插件与社区](docs/ecosystem.md) |
 | 主持人和参会者看到什么？哪些功能先做？ | [产品与场景](docs/product.md) |
 | 如何独立参会、控制电脑、接入 Pi？ | [运行架构与接口](docs/architecture.md) |
 | 如何隐藏模型等待、测量延迟、处理失败？ | [性能与可靠性](docs/performance.md) |
