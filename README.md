@@ -4,7 +4,25 @@ Friday 是为人与人协作而设计的 AI Agent，从会议开始。每个人�
 
 **本地优先 · 服务器可选 · 支持联邦协作的架构设计**。个人使用不要求注册 Friday 账号；需要无人值守时可自行部署服务。不同实例只交换双方授权的内容。详见[架构决策](docs/collaboration.md)。
 
-**当前状态：设计提案，尚无可运行版本。** 首个场景是开源芯片与 AI 社群的线上研讨会。产品面向跨平台会议，不要求主持人更换会议软件或放弃已有的 PPT。
+**当前状态：首个离线 TypeScript 原型。** 已能回放合成事件、按议题整理修订后的发言并输出 Markdown、JSON 或离线 HTML。下文描述目标体验，尚未接入真实会议、模型、音频或桌面控制。
+
+## 本地试跑
+
+在仓库根目录使用 Node.js 24+，无需安装依赖、配置密钥或联网：
+
+```sh
+node src/cli.ts replay examples/seminar.json
+node src/cli.ts replay examples/seminar.json --json
+node src/cli.ts replay examples/seminar.json --private
+node src/cli.ts replay examples/seminar.json --html > friday-demo.html
+node --test test/*.test.ts
+```
+
+浏览器打开 `friday-demo.html` 即可按议题浏览。HTML 仅输出共享内容，不允许与 `--private` 或 `--json` 合用。暂停时拒绝新增片段，只允许更正已记录的暂停前片段。
+
+示例中 S1 更正为「不只看学历」，迟到的 S2 仍属于第一题，暂停区间的 S4 被排除，第三题显示暂无记录。默认输出没有私人标记；`--private` 只供本人查看，不是身份认证。所有输入应为本地可信的合成数据，不能把模拟控制事件接到真实设备。
+
+每份输入只含一场会。事件按到达顺序排列，`atMs` 为相对会议开始的发生时间；控制按时间顺序处理，切题从该毫秒生效，发言可迟到。事件 ID 唯一；修订使用新 ID、相同片段与发生时间、更大的正整数版本。暂停区间左闭右开，stop 终止本次回放，不是系统级急停。只输出最新发言摘录，不自动推断决策或共识。
 
 ## 一次使用
 

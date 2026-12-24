@@ -1,0 +1,11 @@
+{
+  "name": "friday",
+  "private": true,
+  "version": "0.1.0-dev",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "demo": "node src/cli.ts replay examples/seminar.json",
+    "test": "node --test test/*.test.ts"
+  }
+}

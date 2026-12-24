@@ -1,0 +1,18 @@
+{
+  "title": "工程能力如何验证 · 合成研讨会",
+  "agenda": ["简历初筛", "项目评审", "下一次交流"],
+  "events": [
+    {"id":"a","atMs":5000,"type":"speech","segment":"S1","revision":1,"speaker":"嘉宾甲","text":"初筛只看学历。"},
+    {"id":"b","atMs":8000,"type":"mark","segment":"S1"},
+    {"id":"c","atMs":25000,"type":"topic","topic":2},
+    {"id":"d","atMs":5000,"type":"speech","segment":"S1","revision":2,"speaker":"嘉宾甲","text":"初筛不只看学历，也看开源项目。"},
+    {"id":"e","atMs":19000,"type":"speech","segment":"S2","revision":1,"speaker":"嘉宾乙","text":"能举一个通过初筛的作品例子吗？"},
+    {"id":"f","atMs":32000,"type":"speech","segment":"S3","revision":1,"speaker":"嘉宾甲","text":"评审时会请作者解释 RTL 验证方案。"},
+    {"id":"g","atMs":40000,"type":"pause"},
+    {"id":"h","atMs":60000,"type":"resume"},
+    {"id":"i","atMs":42000,"type":"speech","segment":"S4","revision":1,"speaker":"嘉宾乙","text":"暂停时的内容不应出现。"},
+    {"id":"j","atMs":65000,"type":"topic","topic":1},
+    {"id":"k","atMs":72000,"type":"speech","segment":"S5","revision":1,"speaker":"嘉宾甲","text":"我下周确认能否分享案例。"},
+    {"id":"l","atMs":75000,"type":"stop"}
+  ]
+}
