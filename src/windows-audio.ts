@@ -50,7 +50,7 @@ async function main() {
   await access(binary);
   const key = process.env.DEEPGRAM_API_KEY;
   if (cloud && !key) throw Error('Missing key');
-  if (mode!=='--levels') console.error('Friday | /track 查看讨论线索，/track on 或 /track off 切换实时跟踪');
+  if (mode!=='--levels') console.error('Friday | /pulse 当前摘录 · /review 问题回顾 · /coach on|off 提醒 · /track on|off 跟踪 · /report 草稿');
   console.error(`Friday | ${cloud?'Deepgram 云转写':local?'本地离线转写':'仅本地电平'} | PID ${native[1]} | 麦克风${mic?'开启（独立于会议静音）':'关闭'} | /pause /resume /stop`);
   const ok = await audioMeeting({mic,now:()=>performance.now(),
     capture:signal=>nativeFrames(native,signal,reason=>console.error(`Friday: ${reason}`)),
@@ -63,6 +63,7 @@ async function main() {
       return ()=>{ process.off('SIGINT',stop); input.close(); };
     },
     emit:event=>{
+      if (event.kind==='recovery') console.error(`Friday | ${event.reason} · 已确认 ${event.confirmed} 条。${event.notice}`);
       if (mode==='--levels' && event.kind==='audio-summary' && event.status!=='signal-detected') {
         console.error(`Friday: ${event.channel} 未检测到超过门限的声音，请核对音源和音量。`);
         process.exitCode=1;

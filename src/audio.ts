@@ -3,6 +3,16 @@ import {links} from './links.ts';
 import type {Speech} from './adapter.ts';
 
 type Channel = 'remote' | 'mic';
+const guidance={
+  'connect':'检查所选识别服务或本地模型是否可用。',
+  'recognizer':'识别流中断，请检查识别器状态和处理负载。',
+  'recognizer-output':'识别结果无效，请核对识别器版本与时间戳。',
+  'capture':'音源已中断，请重新核对目标进程、启动时间和设备。',
+  'frame':'音频帧或通道时序异常，请核对采集组件和音源。',
+  'drain':'尾句处理未完成，请人工核对最后一段。',
+  'processing':'记录处理失败，请检查本地运行环境。',
+};
+type Failure=keyof typeof guidance;
 type Emit = (event:Record<string,unknown>)=>void;
 type Stream = {write(data:Uint8Array):void; close():Promise<void>};
 type Options = {
@@ -55,7 +65,11 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture}:Optio
   let gapStart:number|undefined, inGap=false;
   let abort = new AbortController();
   let wake = ()=>{};
-  const fail = () => { failed = true; stopped = true; abort.abort(); wake(); };
+  let cause:Failure|undefined;
+  const fail = (reason:Failure) => {
+    cause ??= reason;
+    failed = true; stopped = true; abort.abort(); wake();
+  };
   const detach = controls(raw=>{
     const line = raw.trim();
     if (stopped || !line) return;
@@ -85,13 +99,13 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture}:Optio
       }
       abort = new AbortController();
       const {signal} = abort;
-      const onError = (error:unknown) => {
-        if (!signal.aborted || error!==signal.reason) fail();
+      const onError = (error:unknown,reason:Failure) => {
+        if (!signal.aborted || error!==signal.reason) fail(reason);
       };
       const streams = new Map<Channel,Stream>();
       const next = {remote:0,mic:0};
       const levels = {remote:meter(totals.remote),mic:meter(totals.mic)};
-      let base = 0, sealed = false;
+      let base = 0, sealed = false, stage:Failure='connect';
       try {
         emit({kind:'state',state:'connecting',channels});
         const open = async (channel:Channel) => {
@@ -99,7 +113,7 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture}:Optio
           const stream = await connect(channel,(text,start,end)=>{
             if (sealed || failed) return;
             if (!Number.isFinite(start) || !Number.isFinite(end) || start<0 || end<start ||
-                !next[channel] || start>=next[channel] || !text.trim() || text.length>16384) return fail();
+                !next[channel] || start>=next[channel] || typeof text!=='string' || !text.trim() || text.length>16384) return fail('recognizer-output');
             const id = `a${++serial}`;
             try {
               const row = core.accept({type:'speech',segment:id,id,revision:1,text,
@@ -107,18 +121,20 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture}:Optio
               emit({kind:'upsert',row});
               if (watching && !signal.aborted) emit(core.queryLocal('/track'));
               if (coaching && row && !signal.aborted) consider(row);
-            } catch { fail(); }
-          },()=>{ if (!sealed) fail(); },signal);
+            } catch { fail('processing'); }
+          },()=>{ if (!sealed) fail('recognizer'); },signal);
           streams.set(channel,stream);
         };
         // Abort siblings on first failure, but collect late successes for cleanup.
-        await Promise.all(channels.map(channel=>open(channel).catch(onError)));
+        await Promise.all(channels.map(channel=>open(channel).catch(error=>onError(error,'connect'))));
         if (signal.aborted) continue;
         base = Math.round(now()-origin);
         if (inGap) { base=core.boundary('resume',base); inGap=false; }
         let ready = false;
+        stage='capture';
         for await (const line of capture(signal)) {
           if (signal.aborted) break;
+          stage='frame';
           if (line.length>2048) throw Error('Frame limit');
           const {channel,atMs,pcm}:{channel:Channel;atMs:number;pcm:string} = JSON.parse(line);
           const stream = streams.get(channel);
@@ -127,16 +143,20 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture}:Optio
           if (data.length!==640 || data.toString('base64')!==pcm) throw Error('Invalid PCM');
           next[channel]+=20;
           if (mic && Math.abs(next.remote-next.mic)>1000) throw Error('Clock drift');
+          stage='recognizer';
           stream.write(data);
+          if (signal.aborted) break;
+          stage='processing';
           if (!ready && channels.every(c=>next[c]>0)) {
             ready=true; emit({kind:'state',state:'streaming',channels});
           }
           const active = levels[channel](data);
           if (active!==undefined) emit({kind:'activity',channel,active,atMs:base+atMs});
+          stage='capture';
         }
-        if (!signal.aborted) fail();
+        if (!signal.aborted) fail('capture');
       } catch (error) {
-        onError(error);
+        onError(error,stage);
       }
       finally {
         const results = await Promise.allSettled([...streams.values()].map(async s=>s.close()));
@@ -144,7 +164,7 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture}:Optio
         if (gapStart!==undefined) {
           core.boundary('pause',gapStart); inGap=true; gapStart=undefined;
         }
-        if (results.some(r=>r.status==='rejected')) fail();
+        if (results.some(r=>r.status==='rejected')) fail('drain');
       }
     }
   } finally { detach(); }
@@ -155,6 +175,8 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture}:Optio
     emit({kind:'audio-summary',channel,receivedMs,aboveThresholdMs,
       status:!receivedMs?'no-frames':aboveThresholdMs?'signal-detected':'below-threshold'});
   }
+  if (cause) emit({kind:'recovery',reason:cause,confirmed:report.count,automaticRetry:false,
+    notice:guidance[cause]+' 下方仅含已确认内容，可能缺少尾句。未自动保存。请重新确认授权和目标后再开启新会话。'});
   emit({kind:'end',outcome:failed?'interrupted':'stopped',saved:false,...report});
   return !failed && report.count>0;
 }
