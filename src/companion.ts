@@ -85,6 +85,7 @@ export async function companion(options:Options) {
   }
   const {report} = await core.finish();
   const complete = outcome==='stopped' || outcome==='demo-complete';
+  if (complete && !report.count && !trial) write({kind:'warning',reason:readable ? 'no-new-captions' : 'events-unavailable'});
   const passed = emit({kind:'end',source:'external-transcript',provider,demo,saved:false,outcome,...report});
   return complete && report.count>0 && passed!==false;
 }

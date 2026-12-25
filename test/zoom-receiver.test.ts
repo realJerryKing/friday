@@ -93,6 +93,7 @@ test('RTMS emitter: cancel wakes an idle subscription and does not count silence
     ctrl.abort();
     assert.equal(await done,!silent);
     assert.equal(output.at(-1)?.count,silent ? 0 : 1);
+    if (silent) assert.deepEqual(output.at(-2),{kind:'warning',reason:'events-unavailable'});
     assert.equal(output.at(-1)?.outcome,'stopped');
     checkDetached();
   }

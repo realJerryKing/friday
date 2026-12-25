@@ -8,6 +8,7 @@ import { bundledCli, checkFollow, meetingNumber, PlatformError } from './feishu.
 import { attend } from './attend.ts';
 import { trialProbe } from './trial.ts';
 import { companion } from './companion.ts';
+import { rehearseFollow } from './follow-demo.ts';
 
 async function* lines(input: AsyncIterable<Buffer>) {
   const utf8 = new TextDecoder('utf-8',{fatal:true});
@@ -39,6 +40,7 @@ const help = `Friday · Node 24+
     --demo 只使用随附模拟数据。实时模式经标准输入读取已授权的外部字幕，Ctrl+C 停止本地读取。
     --interactive 标准输入仅用于本地提问和控制；真实字幕须由本地启动器通过独立管道 fd 3 提供。
     环境变量 FRIDAY_MEETING_ID；Zoom 另需 FRIDAY_STREAM_ID。仅本地，不入会、不保存。
+  follow --demo [--trial]     飞书离线彩排，不连接平台。默认交互，--trial 自动提问和停止。
   follow --check     仅查询当前用户活跃会议数量，不读取事件或字幕。
   follow --meeting-number <9 digits or Feishu /j/ URL> [--trial]
     本人已入会后只读跟会；不让任何人离会。仅本地、不保存。
@@ -176,6 +178,16 @@ async function companionCommand() {
 async function run() {
   if (cmd === '--help' || args.includes('--help')) { console.log(help); return; }
   if (cmd === 'companion') return companionCommand();
+  if (cmd === 'follow' && args[0] === '--demo') {
+    if (args.length!==1 && !(args.length===2 && args[1]==='--trial')) throw Error('Usage');
+    const operator:Questions = ask=>{
+      const input = terminal();
+      const detach = input.questions(ask);
+      return ()=>{detach();input.close();};
+    };
+    if (!await rehearseFollow(signal,emit,args.length===1 ? operator : undefined)) process.exitCode = 1;
+    return;
+  }
   if (cmd === 'follow' && args.length === 1 && args[0] === '--check') {
     try { emit(await checkFollow(bundledCli,signal)); }
     catch (error) {

@@ -35,7 +35,7 @@ export function trialProbe(write: (value: Record<string,unknown>) => void, now =
 
 // Whitelist counters only: do not stream private speech, names, IDs or questions to the test runner.
 export function trialReport(write: (value: Record<string,unknown>) => void, mode: 'join' | 'follow' = 'join') {
-  let readable = false, left = false, detached = false;
+  let readable = false, left = false, detached = false, answered = false;
   const latest = new Map<string,Ref>();
   let answer: Ref[] = [];
   const current = (ref:Ref) => {
@@ -55,11 +55,13 @@ export function trialReport(write: (value: Record<string,unknown>) => void, mode
         break;
       case 'upsert': {
         const {segment,revision,atMs} = event.row as Ref;
+        const first = !latest.size;
         latest.set(segment,{segment,revision,atMs});
-        if (latest.size === 1 && revision === 1) write({kind:'first-caption'});
+        if (first) write({kind:'first-caption'});
         break;
       }
       case 'answer':
+        answered = true;
         answer = Array.isArray(event.evidence) && event.evidence.every(current) ? event.evidence : [];
         write({kind:'answer',references:answer.length});
         break;
@@ -79,11 +81,24 @@ export function trialReport(write: (value: Record<string,unknown>) => void, mode
         const summaryRefs = summary?.evidence ?? [];
         const closed = mode === 'follow' ? detached && !left : left && !detached;
         const demoComplete = mode==='follow' && event.source==='external-transcript' && event.demo===true && event.outcome==='demo-complete';
-        const passed = readable && closed && latest.size > 0 && validMinutes && checked.size === latest.size &&
-          matches(answer) && matches(summaryRefs) && validDigest(event.digest,ordered) &&
-          (event.outcome === 'stopped' || demoComplete) && event.saved === false;
+        // Report only fixed diagnostic codes. Never echo an upstream payload,
+        // including an arbitrary outcome or any text from a failed citation.
+        const failures:string[] = [];
+        if (!readable) failures.push('events-unavailable');
+        if (!closed) failures.push('stop-unconfirmed');
+        if (event.outcome!=='stopped' && !demoComplete) failures.push('unexpected-end');
+        if (event.saved!==false && readable) failures.push('storage-unconfirmed');
+        if (!latest.size) {
+          if (readable) failures.push('no-new-captions');
+        } else {
+          if (!matches(answer)) failures.push(answered ? 'answer-mismatch' : 'answer-missing');
+          if (!matches(summaryRefs)) failures.push('summary-mismatch');
+          if (!validDigest(event.digest,ordered)) failures.push('digest-mismatch');
+          if (!validMinutes || checked.size!==latest.size) failures.push('minutes-mismatch');
+        }
+        const passed = !failures.length;
         write({kind:'trial',readable,...(mode === 'follow' ? {mode,detached} : {left}),captions:latest.size,answerReferences:answer.filter(current).length,
-          summaryReferences:summaryRefs.filter(current).length,minuteReferences:checked.size,passed});
+          summaryReferences:summaryRefs.filter(current).length,minuteReferences:checked.size,passed,...(passed ? {} : {failures})});
         return passed;
       }
     }

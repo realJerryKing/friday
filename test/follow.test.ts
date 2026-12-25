@@ -111,3 +111,28 @@ test('follow: cancellation during discovery discards the pending result; reject 
   assert.equal(await attend(opts),false);
   assert.deepEqual(commands,['+meeting-list-active']);
 });
+
+test('follow: silent or history-only polls stop cleanly but never claim successful caption capture', async()=>{
+  for (const trial of [true,false]) {
+    const out:Record<string,unknown>[] = [];
+    const ctrl = new AbortController();
+    const probe = trial ? trialProbe(e=>out.push(e),undefined,'follow') : undefined;
+    const events = [{event_type:'transcript_received',event_id:'past',payload:{transcript_received_items:[
+      {sentence_id:'old',start_time_ms:sinceMs-1,text:'private-history'},
+    ]}}];
+    const ok = await attend({mode:'follow',target,sinceMs,signal:ctrl.signal,interval:1,
+      cli:async args=>args[1]==='+meeting-list-active' ? active : reply({...page,events}),
+      emit:e=>{
+        if (probe) probe.emit(e); else out.push(e);
+        if (e.state==='events-readable') ctrl.abort();
+      }});
+    assert.equal(ok,false);
+    assert.doesNotMatch(JSON.stringify(out),/private-history/);
+    if (trial) assert.deepEqual(out.at(-1)?.failures,['no-new-captions']);
+    else {
+      assert.equal(out.at(-2)?.reason,'no-new-captions');
+      assert.equal(out.at(-1)?.count,0);
+      assert.equal(out.at(-1)?.outcome,'stopped');
+    }
+  }
+});

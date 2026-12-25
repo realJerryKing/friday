@@ -116,11 +116,14 @@ export async function attend({cli, target, signal, emit, save, question, questio
   if (verified) {
     if (outcome==='interrupted' || outcome==='not-in-meeting') core.warn(outcome);
     const {view, report} = await core.finish();
+    const silent = !bot && !view.rows.length && (outcome==='stopped' || outcome==='ended');
+    if (silent) emit({kind:'warning',reason:'no-new-captions'});
     let saved = false;
     if (save && view.rows.length) {
       try { save(key, view); saved = true; } catch { outcome = 'storage-error'; }
     }
     emit({kind:'end', id:key, outcome, saved, ...report});
+    if (silent) return false;
   } else emit({kind:'end', outcome, count:0});
   return verified && !leaveFailed && (outcome === 'stopped' || outcome === 'ended');
 }

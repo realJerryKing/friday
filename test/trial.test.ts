@@ -6,6 +6,25 @@ import { attend } from '../src/attend.ts';
 const digestOf = (refs:{segment:string;revision:number;atMs:number}[]) => ({count:refs.length,
   highlights:refs.map(evidence=>({fromMs:evidence.atMs,throughMs:evidence.atMs,count:1,evidence,text:'private-digest'}))});
 
+test('trial reports fixed failure codes without leaking failed references or unknown outcomes',()=>{
+  const out:Record<string,unknown>[] = [];
+  const report = trialReport(e=>out.push(e),'follow');
+  const end = {kind:'end',outcome:'stopped',saved:false};
+  report({...end,outcome:'private-reason'});
+  assert.deepEqual(out.at(-1)?.failures,['events-unavailable','stop-unconfirmed','unexpected-end']);
+  report({kind:'state',state:'events-readable'});
+  report({kind:'state',state:'follow-stopped'});
+  const row = {segment:'private-id',revision:2,atMs:55};
+  report({kind:'upsert',row});
+  assert.equal(out.at(-1)?.kind,'first-caption');
+  report(end);
+  assert.deepEqual(out.at(-1)?.failures,['answer-missing','summary-mismatch','digest-mismatch','minutes-mismatch']);
+  report({kind:'answer',evidence:[{...row,revision:1}]});
+  report({...end,saved:true,summary:{evidence:[row]},digest:digestOf([row]),minutes:{sections:[{discussion:[{evidence:row}]}]}});
+  assert.deepEqual(out.at(-1)?.failures,['storage-unconfirmed','answer-mismatch']);
+  assert.doesNotMatch(JSON.stringify(out),/private-/);
+});
+
 test('trial reports only counters; empty or stale minutes cannot pass', () => {
   const out:unknown[] = [];
   const report = trialReport(e => out.push(e));
