@@ -39,6 +39,7 @@ test('help and invalid combinations do not start a bot or implicitly join on ask
   });
   assert.equal(run('join','--help').status,0);
   for (const args of [['ask','--meeting-number','123456789','--question','问题'],
+    ...['--leave-on-stop','--cloud','--save'].map(flag=>['follow','--meeting-number','123456789',flag]),
     ['join','--meeting-number','123456789'],['join','--meeting-number','123456789','--leave-on-stop','--trial','--cloud']]) {
     const result = run(...args);
     assert.equal(result.status,1);

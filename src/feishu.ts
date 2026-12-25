@@ -40,8 +40,17 @@ const joinFailures = new Map<number,string>([
 ]);
 
 // Do not print raw CLI errors: they can contain identifiers, argv or meeting text.
-function failure(raw: string) {
-  const code = Number(raw.match(/\b(12000[124]|1210\d\d|10005|2000[12]|99991672)\b/)?.[1] ?? 0);
+type Identity = 'bot' | 'user';
+function failure(raw: string, identity: Identity = 'bot') {
+  const code = Number(raw.match(/\b(12000[1-4]|1210\d\d|10005|2000[12]|99991672)\b/)?.[1] ?? 0);
+  if (identity === 'user') {
+    if (/token_missing|need_user_authorization|token_expired/i.test(raw)) return new PlatformError(-4,'请在飞书插件连接本人参会账号并授权获取会议信息');
+    if (code === 99991672 || code === 121005 || /missing_scopes|missing required scope/i.test(raw)) return new PlatformError(code || 99991672,'请检查用户身份权限 vc:meeting.meetingevent:read、授权和租户范围');
+    if (code === 121009 || code === 120002) return new PlatformError(code,'飞书限制跟会，请主持人确认 AI 总结及允许智能体加入会议均已开启');
+    if (code === 121010 || code === 120003) return new PlatformError(code,'用户不在会议中，已停止跟会');
+    if (code === 20001 || raw.includes('meeting_status_MEETING_END')) return new PlatformError(20001,'会议已结束');
+    if (code) return new PlatformError(code,'用户身份无法读取会议，请检查参会账号、会议状态和访问权限');
+  }
   const remedy = joinFailures.get(code);
   if (remedy) return new PlatformError(code,remedy);
   if (code === 20001 || raw.includes('meeting_status_MEETING_END')) return new PlatformError(20001, '会议已结束');
@@ -52,14 +61,14 @@ function failure(raw: string) {
     return new PlatformError(-2, '读取服务暂时不可用');
   }
   const apiCode = raw.match(/"(?:code|api_code|server_code)"\s*:\s*"?([1-9]\d{3,7})\b/)?.[1];
-  return new PlatformError(code || Number(apiCode ?? -3), '飞书请求未确认，请先核对参会列表，不要重复入会');
+  return new PlatformError(code || Number(apiCode ?? -3), identity === 'user' ? '用户跟会读取失败，未尝试机器人入会' : '飞书请求未确认，请先核对参会列表，不要重复入会');
 }
 
-function unpack<T>(text: string): T {
+function unpack<T>(text: string, identity: Identity = 'bot'): T {
   let value;
   try { value = JSON.parse(text); } catch { throw new Error('Feishu CLI returned invalid JSON'); }
-  if (!value || typeof value !== 'object' || value.ok === false || value.error || value.code || value.dry_run) throw failure(text);
-  if (typeof value.identity === 'string' && value.identity !== 'bot') throw new Error('Unexpected CLI identity');
+  if (!value || typeof value !== 'object' || value.ok === false || value.error || value.code || value.dry_run) throw failure(text,identity);
+  if (typeof value.identity === 'string' && value.identity !== identity) throw new Error('Unexpected CLI identity');
   return value.data ?? value;
 }
 
@@ -70,10 +79,40 @@ export function meetingNumber(target: string) {
   return match[1];
 }
 
+function eventReader(cli: Cli, identity: Identity, meeting: Meeting, sinceMs?: number) {
+  let cursor: string | undefined;
+  return async (signal?: AbortSignal) => {
+    const args = ['vc','+meeting-events','--as',identity,'--meeting-id',meeting.id,'--page-all','--format','json'];
+    if (sinceMs !== undefined) args.push('--start', String(Math.floor(sinceMs / 1000)));
+    if (cursor) args.push('--page-token', cursor);
+    const result = unpack<MeetingEvents>(await cli(args, signal),identity);
+    signal?.throwIfAborted();
+    if (result.meeting?.id && result.meeting.id !== meeting.id) throw new Error('Meeting mismatch');
+    if (result.meeting?.meeting_no && meeting.meeting_no && result.meeting.meeting_no !== meeting.meeting_no) throw new Error('Meeting number mismatch');
+    if (result.has_more || !Array.isArray(result.events)) throw new Error('Meeting event fetch was incomplete');
+    if (result.page_token && typeof result.page_token === 'string') cursor = result.page_token;
+    return {...result, meeting:{...meeting, ...result.meeting, id:meeting.id}};
+  };
+}
+
+// No join or leave operation is exposed on the companion path. Never reuse a bot ID.
+export async function followMeeting(cli: Cli, target: string, sinceMs: number, signal: AbortSignal) {
+  const number = meetingNumber(target);
+  signal.throwIfAborted();
+  const raw = await cli(['vc','+meeting-list-active','--as','user','--format','json'],signal);
+  signal.throwIfAborted();
+  const data = unpack<{meetings?:{meeting_no:string;meeting_id:string}[]}>(raw,'user');
+  if (!Array.isArray(data.meetings)) throw Error('Invalid active meeting list');
+  const matches = data.meetings.filter(m => m.meeting_no === number);
+  if (matches.length !== 1) throw new PlatformError(-5,'当前账号未找到唯一匹配的活跃会议，请核对会议号和登录账号');
+  const id = matches[0].meeting_id;
+  if (typeof id !== 'string' || !/^\d{10,32}$/.test(id)) throw Error('Invalid meeting ID');
+  return {id, events:eventReader(cli,'user',{id,meeting_no:number},sinceMs)};
+}
+
 export function createFeishuMeeting(cli: Cli, sinceMs?: number) {
   let id: string | undefined;
-  let cursor: string | undefined;
-  let joined: Meeting | undefined;
+  let read: ReturnType<typeof eventReader> | undefined;
   let busy = false;
   return {
     async join(target: string): Promise<Meeting> {
@@ -86,23 +125,16 @@ export function createFeishuMeeting(cli: Cli, sinceMs?: number) {
         if (typeof meeting?.id !== 'string' || !/^\d{10,32}$/.test(meeting.id)) throw new Error('Feishu returned an invalid meeting ID');
         if (meeting.meeting_no && meeting.meeting_no !== number) throw new Error('Meeting number mismatch');
         id = meeting.id;
-        joined = meeting;
-        cursor = undefined;
+        read = eventReader(cli,'bot',meeting,sinceMs);
         return meeting;
       } finally { busy = false; }
     },
     async events(signal?: AbortSignal): Promise<MeetingEvents> {
-      if (!id || busy) throw new Error('Not in a meeting');
-      const current = id;
-      const args = ['vc','+meeting-events','--as','bot','--meeting-id',id,'--page-all','--format','json'];
-      if (sinceMs !== undefined) args.push('--start', String(Math.floor(sinceMs / 1000)));
-      if (cursor) args.push('--page-token', cursor);
-      const result = unpack<MeetingEvents>(await cli(args, signal));
-      signal?.throwIfAborted();
-      if (id !== current || busy || (result.meeting?.id && result.meeting.id !== current)) throw new Error('Meeting mismatch');
-      if (result.has_more || !Array.isArray(result.events)) throw new Error('Meeting event fetch was incomplete');
-      if (result.page_token && typeof result.page_token === 'string') cursor = result.page_token;
-      return {...result, meeting:{...joined, ...result.meeting, id:current}};
+      if (!read || busy) throw new Error('Not in a meeting');
+      const current = read;
+      const result = await current(signal);
+      if (read !== current || busy) throw new Error('Meeting mismatch');
+      return result;
     },
     async leave(): Promise<void> {
       if (!id || busy) return;
@@ -112,8 +144,7 @@ export function createFeishuMeeting(cli: Cli, sinceMs?: number) {
         unpack(text);
         if (JSON.parse(text).ok !== true) throw new Error('Unconfirmed leave');
         id = undefined;
-        joined = undefined;
-        cursor = undefined;
+        read = undefined;
       } finally { busy = false; }
     },
     get meetingId() { return id; },
@@ -131,6 +162,6 @@ export const bundledCli: Cli = async (args, signal) => {
     const detail = error as {code?:string; stderr?:string; stdout?:string; killed?:boolean};
     if (detail.code === 'ENOENT') throw new PlatformError(-1, 'Feishu CLI not found; set FRIDAY_LARK_CLI to the installed bundled CLI path');
     if (detail.killed && args[1] === '+meeting-events') throw new PlatformError(-2, '读取会议事件超时');
-    throw failure(`${detail.stderr ?? ''}\n${detail.stdout ?? ''}`);
+    throw failure(`${detail.stderr ?? ''}\n${detail.stdout ?? ''}`, args[3] === 'user' ? 'user' : 'bot');
   }
 };

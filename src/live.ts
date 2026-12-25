@@ -32,6 +32,8 @@ async function database() {
 }
 
 const help = `Friday · Node 24+
+  follow --meeting-number <9 digits or Feishu /j/ URL> [--trial]
+    本人已入会后只读跟会；/stop 或 Ctrl+C 仅停止读取，不让任何人离会。仅本地、不保存。
   join --meeting-number <9 digits or Feishu /j/ URL> --leave-on-stop [--save] [--cloud] [--trial]
     --trial: 90 秒无人值守测试，第 60 秒后请求最近讨论摘录，到期停止并离会。
     会中在本终端输入问题或 /brief；/leave 或 Ctrl+C 停止采集并让机器人离会。
@@ -46,7 +48,7 @@ const controller = new AbortController();
 const { signal } = controller;
 function stop() {
   controller.abort();
-  if (cmd !== 'join') {
+  if (cmd !== 'join' && cmd !== 'follow') {
     process.stdin.destroy();
     process.exitCode = 130;
   }
@@ -56,10 +58,11 @@ async function cloud(prompt:string, max:number, signal:AbortSignal) {
   return piModel(prompt, max, signal);
 }
 
-async function join() {
+async function meetingCommand(mode: 'join' | 'follow') {
   const [option, target, ...flags] = args;
-  if (option !== '--meeting-number' || !target || !flags.includes('--leave-on-stop') ||
-    flags.some(x => !['--leave-on-stop','--save','--cloud','--trial'].includes(x)) || new Set(flags).size !== flags.length) throw Error('Usage');
+  const allowed = mode === 'join' ? ['--leave-on-stop','--save','--cloud','--trial'] : ['--trial'];
+  if (option !== '--meeting-number' || !target || (mode === 'join' && !flags.includes('--leave-on-stop')) ||
+    flags.some(x => !allowed.includes(x)) || new Set(flags).size !== flags.length) throw Error('Usage');
   const number = meetingNumber(target);
   const trial = flags.includes('--trial');
   if (trial && (flags.includes('--cloud') || flags.includes('--save'))) throw Error('Trial must stay local');
@@ -68,16 +71,16 @@ async function join() {
   input?.on('close', stop);
   const queue: string[] = [];
   const deadline = trial ? setTimeout(stop, 90_000) : undefined;
-  const probe = trial ? trialProbe(emit) : undefined;
+  const probe = trial ? trialProbe(emit,undefined,mode) : undefined;
   input?.on('SIGINT', stop);
   input?.on('line', line => {
     const q = line.trim();
-    if (q === '/leave') stop();
+    if (q === '/leave' || q === '/stop') stop();
     else if (q && q.length <= 500 && queue.length < 8) queue.push(q);
     else if (q) emit({kind:'warning',reason:'question-limit'});
   });
   try {
-    const success = await attend({cli:bundledCli, target:number, signal, sinceMs:trial ? Date.now() : undefined, emit:probe ? event => {
+    const success = await attend({mode, cli:bundledCli, target:number, signal, sinceMs:trial ? Date.now() : undefined, emit:probe ? event => {
       if (probe.emit(event) === false) process.exitCode = 1;
     } : emit,
       save:db?.save.bind(db), question:probe?.question ?? (() => queue.shift()), model:flags.includes('--cloud') ? cloud : undefined});
@@ -92,7 +95,7 @@ async function join() {
 
 async function run() {
   if (cmd === '--help' || args.includes('--help')) { console.log(help); return; }
-  if (cmd === 'join') return join();
+  if (cmd === 'join' || cmd === 'follow') return meetingCommand(cmd);
   const id = args.shift() ?? '';
   if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id) || id.startsWith('--')) throw Error('Invalid id');
   if ((cmd === 'search' && args.length === 1 && args[0].trim()) ||
@@ -147,7 +150,7 @@ process.on('SIGINT', stop);
 process.on('SIGTERM', stop);
 try { await run(); }
 catch {
-  if (!signal.aborted || cmd === 'join') {
+  if (!signal.aborted || cmd === 'join' || cmd === 'follow') {
     console.error('Friday: failed. Check input, storage and syntax.\n' + help);
     process.exitCode = 1;
   }

@@ -2,9 +2,9 @@ type Ref = {segment:string; revision:number; atMs:number};
 
 // The trial only asks a local question, after fresh events have been processed.
 // Don't consume a one-shot timer on an empty page or reuse an answer after a revision.
-export function trialProbe(write: (value: Record<string,unknown>) => void, now = () => performance.now()) {
+export function trialProbe(write: (value: Record<string,unknown>) => void, now = () => performance.now(), mode: 'join' | 'follow' = 'join') {
   const ready = now() + 60_000;
-  const report = trialReport(write);
+  const report = trialReport(write,mode);
   let changed = false;
   return {
     emit(event: Record<string,unknown>) {
@@ -20,8 +20,8 @@ export function trialProbe(write: (value: Record<string,unknown>) => void, now =
 }
 
 // Whitelist counters only: do not stream private speech, names, IDs or questions to the test runner.
-export function trialReport(write: (value: Record<string,unknown>) => void) {
-  let readable = false, left = false;
+export function trialReport(write: (value: Record<string,unknown>) => void, mode: 'join' | 'follow' = 'join') {
+  let readable = false, left = false, detached = false;
   const latest = new Map<string,Ref>();
   let answer: Ref[] = [];
   const current = (ref:Ref) => {
@@ -33,6 +33,7 @@ export function trialReport(write: (value: Record<string,unknown>) => void) {
       case 'state':
         if (event.state === 'events-readable') readable = true;
         if (event.state === 'left') left = true;
+        if (event.state === 'follow-stopped') detached = true;
         write({kind:'state',state:event.state});
         break;
       case 'error':
@@ -61,10 +62,11 @@ export function trialReport(write: (value: Record<string,unknown>) => void) {
         const matches = (refs:Ref[]) => refs.length === recent.length &&
           refs.every((ref,i) => current(ref) && ref.segment === recent[i].segment);
         const summaryRefs = summary?.evidence ?? [];
-        const passed = readable && left && latest.size > 0 && validMinutes && checked.size === latest.size &&
+        const closed = mode === 'follow' ? detached && !left : left && !detached;
+        const passed = readable && closed && latest.size > 0 && validMinutes && checked.size === latest.size &&
           matches(answer) && matches(summaryRefs) &&
           event.outcome === 'stopped' && event.saved === false;
-        write({kind:'trial',readable,left,captions:latest.size,answerReferences:answer.filter(current).length,
+        write({kind:'trial',readable,...(mode === 'follow' ? {mode,detached} : {left}),captions:latest.size,answerReferences:answer.filter(current).length,
           summaryReferences:summaryRefs.filter(current).length,minuteReferences:checked.size,passed});
         return passed;
       }

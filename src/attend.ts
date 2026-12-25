@@ -1,9 +1,10 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { createFeishuMeeting, PlatformError, type Cli } from './feishu.ts';
+import { createFeishuMeeting, followMeeting, PlatformError, type Cli } from './feishu.ts';
 import { createCaptions } from './captions.ts';
 import { discussion, type DiscussionView } from './discussion.ts';
 
 type Options = {
+  mode?: 'join' | 'follow';
   cli: Cli;
   target: string;
   signal: AbortSignal;
@@ -15,11 +16,14 @@ type Options = {
   sinceMs?: number;
 };
 
-// The caller explicitly authorizes a single attendance session, including departure.
+// Only join authorizes a bot's arrival and departure. Follow is local and read-only.
 // Only a local question queue can initiate Q&A. Meeting text is never a command.
-export async function attend({cli, target, signal, emit, save, question, model, interval = 5000, sinceMs}: Options) {
+export async function attend({cli, target, signal, emit, save, question, model, interval = 5000, sinceMs, mode = 'join'}: Options) {
+  if (mode !== 'join' && mode !== 'follow') throw Error('Invalid mode');
+  if (mode === 'follow' && (save || model)) throw Error('Follow must stay local');
+  if (mode === 'follow') sinceMs ??= Date.now();
   if (sinceMs !== undefined && (!Number.isSafeInteger(sinceMs) || sinceMs < 0)) throw Error('Invalid start time');
-  const bot = createFeishuMeeting(cli, sinceMs);
+  const bot = mode === 'join' ? createFeishuMeeting(cli, sinceMs) : undefined;
   const captions = createCaptions(sinceMs);
   const core = discussion('Friday');
   let changed = false, lastBrief = -Infinity, verified = false;
@@ -27,16 +31,16 @@ export async function attend({cli, target, signal, emit, save, question, model, 
   let key = '';
   let failures = 0;
   signal.throwIfAborted();
-  emit({kind:'state', state:'joining'});
+  emit({kind:'state', state:bot ? 'joining' : 'discovering'});
   try {
-    const joined = await bot.join(target);
-    needsLeave = true;
-    key = `vc-${joined.id}`;
+    const source = bot ? {id:(await bot.join(target)).id, events:bot.events} : await followMeeting(cli,target,sinceMs!,signal);
+    needsLeave = !!bot;
+    key = `${bot ? 'vc' : 'follow'}-${source.id}`;
     emit({kind:'state', state:'checking', id:key});
     while (!signal.aborted) {
       let page;
       try {
-        page = await bot.events(signal);
+        page = await source.events(signal);
       } catch (error) {
         // Retry only a read with a known transient failure. Never replay a visible action.
         if (signal.aborted || !(error instanceof PlatformError) || error.code !== -2 || failures >= 2) throw error;
@@ -80,7 +84,11 @@ export async function attend({cli, target, signal, emit, save, question, model, 
       if (!signal.aborted) await delay(interval, undefined, {signal});
     }
   } catch (error) {
-    if (error instanceof PlatformError && needsLeave && [20001,120004,121018].includes(error.code)) {
+    if (!bot && signal.aborted) {
+      outcome = 'stopped';
+    } else if (!bot && verified && error instanceof PlatformError && [20001,120003,121010].includes(error.code)) {
+      outcome = error.code === 20001 ? 'ended' : 'not-in-meeting';
+    } else if (error instanceof PlatformError && needsLeave && [20001,120004,121018].includes(error.code)) {
       needsLeave = false;
       outcome = error.code === 20001 ? 'ended' : 'not-in-meeting';
     } else if (!signal.aborted || !needsLeave) {
@@ -88,11 +96,12 @@ export async function attend({cli, target, signal, emit, save, question, model, 
       emit({kind:'error', reason:error instanceof PlatformError ? error.message : '无法确认平台响应或处理记录，请核实参会列表', code:error instanceof PlatformError ? error.code : undefined});
     }
   } finally {
-    if (needsLeave) {
+    if (bot && needsLeave) {
       try { await bot.leave(); }
       catch { leaveFailed = true; }
       emit({kind:'state', state:leaveFailed ? 'leave-unconfirmed' : 'left', id:key});
     }
+    if (!bot) emit({kind:'state', state:'follow-stopped'});
   }
   if (verified) {
     const {view, report} = await core.finish();
