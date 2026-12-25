@@ -28,16 +28,28 @@ class FakeSocket {
   }
 }
 
-function setup(t: TestContext) {
+function setup(t: TestContext,signal?:AbortSignal) {
   const original = globalThis.WebSocket;
   t.after(() => { globalThis.WebSocket = original; });
   globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket;
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const text = t.mock.fn();
   const failure = t.mock.fn();
-  const opening = openAsr('synthetic', text, failure);
+  const opening = openAsr('synthetic', text, failure,signal);
   return { opening, socket: FakeSocket.current, text, failure };
 }
+
+test('中止未完成的握手不等超时，不触发断线告警',async t=>{
+  const controller=new AbortController();
+  const {opening,socket,failure}=setup(t,controller.signal);
+  controller.abort();
+  await assert.rejects(opening,e=>e===controller.signal.reason);
+  socket.onopen();
+  t.mock.timers.tick(12000);
+  assert.equal(socket.readyState,3);
+  assert.equal(socket.sent.length,0);
+  assert.equal(failure.mock.callCount(),0);
+});
 
 test('单声道普通话，二进制音频，空闲保活，关闭时接收尾句', async t => {
   const { opening, socket, text, failure } = setup(t);

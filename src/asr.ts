@@ -6,7 +6,9 @@ export async function openAsr(
   key: string,
   onText: (text: string, startMs: number, endMs: number) => void,
   onFailure: () => void,
+  openingSignal?: AbortSignal,
 ): Promise<{ write(pcm: Uint8Array): void; close(): Promise<void> }> {
+  openingSignal?.throwIfAborted();
   if (!key.trim()) throw new Error('请设置 DEEPGRAM_API_KEY');
   let socket: WebSocket;
   try {
@@ -79,7 +81,15 @@ export async function openAsr(
     }
   };
 
-  await opened.promise;
+  // Only cancel the handshake. Already streaming sockets must drain their
+  // final transcripts when capture stops, including on a manual pause.
+  const cancel = () => { if (state==='opening') finish(false); };
+  openingSignal?.addEventListener('abort',cancel,{once:true});
+  try { await opened.promise; }
+  catch (error) {
+    openingSignal?.throwIfAborted();
+    throw error;
+  } finally { openingSignal?.removeEventListener('abort',cancel); }
   return {
     write(pcm) {
       if (state === 'live' && pcm.byteLength) send(pcm);

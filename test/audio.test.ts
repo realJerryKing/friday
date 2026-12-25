@@ -16,6 +16,21 @@ function frame(channel='remote',atMs=0) {
   return JSON.stringify({channel,atMs,pcm:Buffer.alloc(640,3).toString('base64')});
 }
 
+test('stop during second handshake closes the first connection without starting capture',async()=>{
+  let stop:()=>void, closed=0, starts=0, outcome:unknown;
+  await audioMeeting({mic:true,now:()=>0,emit:e=>{outcome=e.outcome;},
+    controls:receive=>{stop=()=>receive('/stop');return ()=>{};},
+    async connect(channel,_,__,signal){
+      if(channel==='mic') { stop(); signal.throwIfAborted(); }
+      return {write(){},async close(){closed++;}};
+    },
+    async *capture(){starts++;}
+  });
+  assert.equal(closed,1);
+  assert.equal(starts,0);
+  assert.equal(outcome,'stopped');
+});
+
 test('level changes have a 300ms release and do not gate audio',()=>{
   const read=meter();
   assert.equal(read(Buffer.alloc(640)),undefined);

@@ -8,7 +8,7 @@ type Options = {
   emit:Emit;
   now:()=>number;
   controls:(receive:(line:string)=>void)=>()=>void;
-  connect:(channel:Channel, text:(value:string,start:number,end:number)=>void, fail:()=>void)=>Promise<Stream>;
+  connect:(channel:Channel, text:(value:string,start:number,end:number)=>void, fail:()=>void, signal:AbortSignal)=>Promise<Stream>;
   capture:(signal:AbortSignal)=>AsyncIterable<string>;
 };
 
@@ -72,7 +72,7 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture}:Optio
                 speaker:channel==='mic'?'本机麦克风':'应用音频', atMs:base+Math.round(start)});
               emit({kind:'upsert',row});
             } catch { fail(); }
-          },()=>{ if (!sealed) fail(); });
+          },()=>{ if (!sealed) fail(); },signal);
           streams.set(channel,stream);
         }
         if (signal.aborted) continue;
@@ -97,7 +97,9 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture}:Optio
           if (active!==undefined) emit({kind:'activity',channel,active,atMs:base+atMs});
         }
         if (!signal.aborted) fail();
-      } catch { fail(); }
+      } catch (error) {
+        if (!signal.aborted || error!==signal.reason) fail();
+      }
       finally {
         const results = await Promise.allSettled([...streams.values()].map(async s=>s.close()));
         sealed = true;

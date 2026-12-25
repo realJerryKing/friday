@@ -51,7 +51,7 @@ async function main() {
   console.error(`Friday | ${cloud?'Deepgram 云转写':'仅本地电平'} | PID ${native[1]} | 麦克风${mic?'开启（独立于会议静音）':'关闭'} | /pause /resume /stop`);
   const ok = await audioMeeting({mic,now:()=>performance.now(),
     capture:signal=>nativeFrames(native,signal,reason=>console.error(`Friday: ${reason}`)),
-    connect:async (_,text,fail)=>cloud ? openAsr(key!,text,fail) : {write(){},async close(){}},
+    connect:async (_,text,fail,signal)=>cloud ? openAsr(key!,text,fail,signal) : {write(){},async close(){}},
     controls:receive=>{
       const input = createInterface({input:process.stdin,terminal:true});
       const stop = ()=>receive('/stop');
