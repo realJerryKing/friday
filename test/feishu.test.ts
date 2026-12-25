@@ -112,3 +112,31 @@ test('CLI hides process errors and passes arguments literally', async () => {
     else process.env.FRIDAY_LARK_CLI = previous;
   }
 });
+
+test('transient read failures reuse cursor and never replay join or leave', async () => {
+  for (const recover of [true,false]) {
+    const ctrl = new AbortController();
+    const calls:string[][] = [];
+    const emitted:Record<string,unknown>[] = [];
+    let reads = 0;
+    const result = await attend({target:number, signal:ctrl.signal, interval:1, emit:e=>{
+      emitted.push(e);
+      if(e.kind==='upsert') ctrl.abort();
+    }, cli:async args=>{
+      calls.push(args);
+      if(args[1]==='+meeting-join') return ok(joined);
+      if(args[1]==='+meeting-leave') return ok({});
+      if(++reads === 1) return ok({...page,page_token:'read-more'});
+      assert.ok(reads<=4);
+      if(recover && reads===4) return ok({...page,events:[caption]});
+      return JSON.stringify({ok:false,error:{message:'ECONNRESET'}});
+    }});
+    assert.equal(result,recover);
+    assert.equal(reads,4);
+    assert.equal(calls.length,6);
+    assert.ok(calls.slice(2,5).every(args=>args.at(-1)==='read-more'));
+    assert.deepEqual(emitted.filter(e=>e.state==='reconnecting').map(e=>e.retryMs),[1,2]);
+    assert.equal(emitted.filter(e=>e.state==='read-restored').length,Number(recover));
+    assert.equal(emitted.at(-1)?.outcome,recover?'stopped':'interrupted');
+  }
+});

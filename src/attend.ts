@@ -25,6 +25,7 @@ export async function attend({cli, target, signal, emit, save, question, model, 
   let last = 0, changed = false, lastBrief = -Infinity, verified = false;
   let outcome = 'stopped', needsLeave = false, leaveFailed = false;
   let key = '';
+  let failures = 0;
   signal.throwIfAborted();
   emit({kind:'state', state:'joining'});
   try {
@@ -33,8 +34,22 @@ export async function attend({cli, target, signal, emit, save, question, model, 
     key = `vc-${joined.id}`;
     emit({kind:'state', state:'checking', id:key});
     while (!signal.aborted) {
-      const page = await bot.events(signal);
+      let page;
+      try {
+        page = await bot.events(signal);
+      } catch (error) {
+        // Retry only a read with a known transient failure. Never replay a visible action.
+        if (signal.aborted || !(error instanceof PlatformError) || error.code !== -2 || failures >= 2) throw error;
+        const wait = interval * (2 ** failures++);
+        emit({kind:'state', state:'reconnecting', attempt:failures, retryMs:wait});
+        await delay(wait, undefined, {signal});
+        continue;
+      }
       if (signal.aborted) break;
+      if (failures) {
+        emit({kind:'state', state:'read-restored', missedPolls:failures});
+        failures = 0;
+      }
       if (!verified) {
         verified = true;
         emit({kind:'state', state:'events-readable', id:key});

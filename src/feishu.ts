@@ -25,6 +25,9 @@ function failure(raw: string) {
   if (code === 120002) return new PlatformError(code, '请主持人开启 AI 总结及允许智能体加入会议');
   if (code === 121003) return new PlatformError(code, '检查会议号、会议是否开始、密码、审批及会控设置');
   if (code === 99991672 || /missing_scopes|missing required scope/i.test(raw)) return new PlatformError(99991672, '检查应用权限 vc:meeting.bot.join:write、发布与数据范围');
+  if (!code && /\b(ETIMEDOUT|ECONNRESET|EAI_AGAIN|HTTP 50[234]|i\/o timeout)\b/i.test(raw)) {
+    return new PlatformError(-2, '读取服务暂时不可用');
+  }
   return new PlatformError(code, 'Feishu CLI request failed; inspect CLI logs locally without sharing tokens or meeting content');
 }
 
@@ -100,8 +103,9 @@ export const bundledCli: Cli = async (args, signal) => {
     return stdout;
   } catch (error) {
     signal?.throwIfAborted();
-    const detail = error as {code?:string; stderr?:string; stdout?:string};
+    const detail = error as {code?:string; stderr?:string; stdout?:string; killed?:boolean};
     if (detail.code === 'ENOENT') throw new PlatformError(-1, 'Feishu CLI not found; set FRIDAY_LARK_CLI to the installed bundled CLI path');
+    if (detail.killed && args[1] === '+meeting-events') throw new PlatformError(-2, '读取会议事件超时');
     throw failure(`${detail.stderr ?? ''}\n${detail.stdout ?? ''}`);
   }
 };
