@@ -59,9 +59,11 @@ test('source context respects gaps, topic boundaries and missing or superseded v
 for (const [provider,id] of [['zoom','z1'],['tencent','a']]) {
   test(`${provider}: inspect an obsolete citation and recover the corrected question context`,()=>{
     const run = spawnSync(process.execPath,['src/live.ts','companion',provider,'--demo','--interactive'],{
-      input:`/digest\n/source 〔${id} v1〕\n/source ${id}\n/stop\n`,encoding:'utf8',timeout:5000});
+      input:`/track\n/digest\n/source 〔${id} v1〕\n/source ${id}\n/stop\n`,encoding:'utf8',timeout:5000});
     assert.equal(run.status,0,run.stderr);
-    const [summary,mismatch,current,stop,end] = run.stdout.trim().split('\n').map(s=>JSON.parse(s)).slice(-5);
+    const [tracking,summary,mismatch,current,stop,end] = run.stdout.trim().split('\n').map(s=>JSON.parse(s)).slice(-6);
+    assert.deepEqual(tracking,{kind:'tracking',...end.tracking,warnings:[]});
+    assert.match(tracking.openQuestions[0].text,/谁来整理/);
     assert.deepEqual(summary,{kind:'digest',...end.digest});
     assert.deepEqual(summary.highlights.map((h:any)=>h.evidence),end.summary.evidence);
     assert.equal(mismatch.reason,'revision-mismatch');

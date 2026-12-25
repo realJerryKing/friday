@@ -75,6 +75,26 @@ test('separate tracks share time; pause discards buffered frames and resumes in 
     ['本机麦克风','应用音频','本机麦克风','应用音频']);
 });
 
+test('only operator controls can enable tracking; stop watching preserves final evidence',async()=>{
+  const events:any[]=[];
+  let command!:(line:string)=>void;
+  const texts=['/track on','谁来验证芯片？','我来整理报告。'];
+  const ok=await audioMeeting({mic:false,now:()=>0,emit:e=>events.push(e),
+    controls:receive=>{command=receive;return ()=>{};},
+    connect:async (_,send)=>({write(){send(texts.shift()!,0,20);},async close(){}}),
+    async *capture(){
+      yield frame(); command('/track on');
+      yield frame('remote',20); command('/track off');
+      yield frame('remote',40); command('/stop');
+    }});
+  assert.ok(ok);
+  const snapshots=events.filter(e=>e.kind==='tracking');
+  assert.equal(snapshots.length,2);
+  assert.equal(snapshots[0].openQuestions.length,0);
+  assert.equal(snapshots[1].openQuestions[0].evidence.segment,'a2');
+  assert.equal(events.at(-1).tracking.actionCandidates[0].evidence.segment,'a3');
+});
+
 test('diagnostics distinguish missing frames, silence and signal without counting meter release',async()=>{
   for(const samples of [[],[0,0],[3,0,0]]) {
     const summaries:unknown[]=[];

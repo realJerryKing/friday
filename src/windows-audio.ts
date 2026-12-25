@@ -50,6 +50,7 @@ async function main() {
   await access(binary);
   const key = process.env.DEEPGRAM_API_KEY;
   if (cloud && !key) throw Error('Missing key');
+  if (mode!=='--levels') console.error('Friday | /track 查看讨论线索，/track on 或 /track off 切换实时跟踪');
   console.error(`Friday | ${cloud?'Deepgram 云转写':local?'本地离线转写':'仅本地电平'} | PID ${native[1]} | 麦克风${mic?'开启（独立于会议静音）':'关闭'} | /pause /resume /stop`);
   const ok = await audioMeeting({mic,now:()=>performance.now(),
     capture:signal=>nativeFrames(native,signal,reason=>console.error(`Friday: ${reason}`)),

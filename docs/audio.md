@@ -18,6 +18,17 @@ node -e "const b=require('fs').readFileSync('.local/friday-model.bz2');require('
 
 仅校验成功后执行 `tar -xf .local/friday-model.bz2 -C .local`。可用 `FRIDAY_ASR_DIR` 指向已解压的可信模型目录。跨平台自测：将 `FRIDAY_TEST_PCM` 指向包含「今天我们讨论项目计划」的合成普通话裸 PCM 文件（上述格式，不带 WAV 头），运行 `node --test test/local-asr.test.ts`。测试不打开麦克风，会播放两遍数据到识别器而不输出到扬声器。
 
+## 不打开设备的基准测试
+
+Windows 已安装普通话离线语音时，用下面的命令生成合成测试句「大家好，今天我们讨论项目计划，会议安排在星期二」。只生成文件，不播放，不覆盖已有样本。其他操作系统可准备同格式、相同内容的合成样本。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/sample-zh.ps1
+node scripts/bench-asr.ts
+```
+
+基准从 `.local/test-zh.pcm` 按 20 ms 送帧，依次测单路、双路。每路输入同一句两次，中间静音两秒，分别检查正常断句和停止时尾句。`startupMs` 包括所有进程串行启动；`firstFinalFromPlaybackMs` 包括说话时间；`estimatedFirstFinalAfterSpeechMs` 从最后一个达到电平门限的帧估算，不等于人工标注的尾音延迟。`tailFinalFromStopMs` 是停止送帧到收到尾句的时间，`drainMs` 还包含退出时间。`ok` 仅表示两阶段都有输出，不测字错率。未测试三小时稳定性。
+
 ## Windows：先用非敏感测试音验证隔离
 
 Windows build 20348+、.NET Framework 4.x、Node 24.2+。在仓库根目录的交互式 PowerShell 中检查并运行构建脚本。只构建不会打开录音设备。
@@ -38,6 +49,16 @@ node src/windows-audio.ts --pid $target.Id --started $started --consent --levels
 4. 可选：确认 Windows 默认录音端点和独立授权后，在命令末尾加 `--mic`。只接受标记为 Microphone 或 Headset 的默认输入，不能排除自报为麦克风的虚拟设备。**即使会议中静音，本机麦克风仍可能采到声音**。使用耳机避免回声；不需要本人声音就不要加此参数。重新开始前再次检查设备。
 
 停止后每个已选音源各输出一条 `audio-summary`。`receivedMs` 是实际收到的帧时长（含补静音，不含暂停），`aboveThresholdMs` 仅计超过电平门限的帧，不计 300 ms 的延迟回落。`--levels` 下任一路没有帧（`no-frames`）或一直低于门限（`below-threshold`）都会返回非零退出码。`signal-detected` 只说明曾收到超门限音频，不能证明是人声或应用隔离成功。全程静音的反向隔离测试预期返回 `below-threshold`。
+
+## 可选：用两个临时播放器验证隔离
+
+构建采集器并安装上述模型和 Windows 普通话桌面语音后，确认方便外放或戴好耳机，调低音量。以下命令会实际播放两句合成语音，仅对两个临时播放器执行进程回环，不需要会议或麦克风：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/check-isolation.ps1 -AllowTestPlayback
+```
+
+两次独播都要求播放端至少 300 ms 超过门限，另一端 `leakMs` 为零，且目标转写包含「项目」、未命中对照关键词。输出 `passed:true` 只代表这两个进程和此次设备配置通过，不保证实际会议软件的进程树与之相同。失败请先核对音频设备、音量、语音包和模型，不要切换到整机录音。
 
 ## 优先使用离线转写
 

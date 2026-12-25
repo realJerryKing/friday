@@ -34,6 +34,7 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture}:Optio
   const totals = {remote:counters(),mic:counters()};
   const origin = now();
   let stopped = false, paused = false, failed = false, serial = 0;
+  let watching = false;
   let gapStart:number|undefined, inGap=false;
   let abort = new AbortController();
   let wake = ()=>{};
@@ -46,6 +47,11 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture}:Optio
       paused=true; core.warn('paused'); abort.abort();
       if (!inGap) gapStart ??= Math.round(now()-origin);
     } else if (line==='/resume') { paused=false; wake(); }
+    else if (line==='/track on' || line==='/track off') {
+      watching=line==='/track on';
+      emit({kind:'tracking-mode',enabled:watching});
+      if (watching) emit(core.queryLocal('/track'));
+    }
     else if (line.length<=500) emit(core.queryLocal(line));
   });
   try {
@@ -75,6 +81,7 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture}:Optio
               const row = core.accept({type:'speech',segment:id,id,revision:1,text,
                 speaker:channel==='mic'?'本机麦克风':'应用音频', atMs:base+Math.round(start)});
               emit({kind:'upsert',row});
+              if (watching && !signal.aborted) emit(core.queryLocal('/track'));
             } catch { fail(); }
           },()=>{ if (!sealed) fail(); },signal);
           streams.set(channel,stream);

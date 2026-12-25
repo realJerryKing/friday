@@ -45,7 +45,7 @@ const help = `Friday · Node 24+
   follow --meeting-number <9 digits or Feishu /j/ URL> [--trial]
     本人已入会后只读跟会；不让任何人离会。仅本地、不保存。
   follow 和 companion --interactive 可随时提问，/brief 看最近发言，/digest 看全程摘录，
-    /source <片段ID或〔ID v版本〕> 查上下文；/stop 或 Ctrl+C 仅停止本地读取。
+    /track 查问题、分歧和待办线索，/source <片段ID或〔ID v版本〕> 查上下文；/stop 或 Ctrl+C 仅停止本地读取。
   join --meeting-number <9 digits or Feishu /j/ URL> --leave-on-stop [--save] [--cloud] [--trial]
     --trial: 90 秒无人值守测试，第 60 秒后请求最近讨论摘录，到期停止并离会。
     会中在本终端输入问题或 /brief；/leave 或 Ctrl+C 停止采集并让机器人离会。

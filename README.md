@@ -36,11 +36,14 @@ node src/live.ts companion zoom --demo --trial
 测试报告
 /brief
 /digest
+/track
 /source 〔z1 v1〕
 /stop
 ```
 
 第一问应引用改到周二的第 2 版；第二问可查到提问和回应。`/brief` 看最近五条，`/digest` 从开始跟会到现在分段挑选最多六条原话。试着用 `/source 〔z1 v1〕` 查旧引用（腾讯样例改用 `/source 〔a v1〕`）：应提示 `revision-mismatch`，展示最新原文和相邻发言，而不是已经失效的周一。`/stop` 输出最终纪要并退出。
+
+`/track` 在本地按最新可见版本提取疑问、分歧线索和待办候选。每项带原文出处，可用 `/source` 核对。中文规则只能提示主持人追问，不判断问题是否已经解决，也不会替参会人承诺或创建任务。音频模式可输入 `/track on` 随每次断句刷新，`/track off` 停止刷新。最终报告的 `tracking` 保留最后一版候选，结合 `digest.warnings` 核对记录缺口。
 
 这些命令也适用于飞书普通 `follow`。回答依据是当时已收到的字幕，后来的修订不会改写终端历史，需重新询问。真实字幕与本地指令必须走[独立通道](docs/companion.md#会中临时提问)。[全程摘录和引用回查](docs/companion.md#全程摘录和引用回查)均在本机完成，不请求模型。
 

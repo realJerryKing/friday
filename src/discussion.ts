@@ -1,4 +1,5 @@
 import type { Speech } from './adapter.ts';
+import {track} from './tracker.ts';
 import { session } from './meeting.ts';
 import { answer, brief, digest, localQuery, minutes, type CoverageWarning } from './runtime.ts';
 
@@ -46,6 +47,7 @@ export function discussion(title: string) {
     },
     snapshot,
     async query(question: string, options: Inference = {}) {
+      if (question==='/track') return queryLocal(question);
       const view = snapshot();
       const until = throughMs;
       const recap = question === '/brief';
@@ -58,7 +60,7 @@ export function discussion(title: string) {
       core.accept({type:'stop', id:'stop:'+crypto.randomUUID(), atMs:throughMs});
       const view = snapshot();
       const summary = await brief(view,options);
-      return {view, report:{count:view.rows.length, minutes:minutes(view), summary, digest:digest(view,warnings)}};
+      return {view, report:{count:view.rows.length, minutes:minutes(view), summary, digest:digest(view,warnings),tracking:track(view.rows)}};
     },
   };
 }

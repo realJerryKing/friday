@@ -1,4 +1,5 @@
 import type { replay } from './meeting.ts';
+import {track} from './tracker.ts';
 
 type View = ReturnType<typeof replay>['shared'];
 type Row = View['rows'][number];
@@ -109,6 +110,7 @@ function sourceContext(view: View, input: string) {
 // Local-only queries finish on the same turn as the snapshot. Neither a pending
 // network read nor a later correction can reorder the answer after a newer row.
 export function localQuery(view: View, question: string, warnings?: ReadonlySet<CoverageWarning>) {
+  if (question === '/track') return {kind:'tracking', ...track(view.rows), warnings:[...(warnings ?? [])]};
   if (question === '/digest') return {kind:'digest', ...digest(view,warnings)};
   if (/^\/source(?:\s|$)/.test(question)) return sourceContext(view,question.slice(7).trim());
   const recap = question === '/brief';
