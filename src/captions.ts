@@ -44,7 +44,7 @@ function captions(raw: unknown, meetingId: string) {
   });
 }
 
-export function createCaptions() {
+export function createCaptions(sinceMs = 0) {
   const seen = new Set<string>();
   const latest = new Map<string, { speech: LiveSpeech; time: number }>();
   let origin: number | undefined, meetingId: string | undefined;
@@ -52,7 +52,9 @@ export function createCaptions() {
     const { id, start_time } = page.meeting;
     if (!label(id) || (meetingId !== undefined && meetingId !== id)) throw new Error('Invalid transcript meeting ID');
     // Validate the whole page before recording any deliveries, so a retry cannot lose rows.
-    const items = page.events.flatMap(raw => captions(raw, id));
+    // A new event may deliver an old sentence or a late revision. The server's
+    // seconds-based event filter cannot enforce a millisecond speech boundary.
+    const items = page.events.flatMap(raw => captions(raw, id)).filter(item => item.start >= sinceMs);
     origin ??= start_time == null ? items[0]?.start : meetingStart(start_time);
     meetingId = id;
     const result: LiveSpeech[] = [];

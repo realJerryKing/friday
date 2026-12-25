@@ -14,13 +14,15 @@ type Options = {
   question?: () => string | undefined;
   model?: (prompt:string, limit:number, signal:AbortSignal) => Promise<string>;
   interval?: number;
+  sinceMs?: number;
 };
 
 // The caller explicitly authorizes a single attendance session, including departure.
 // Only a local question queue can initiate Q&A. Meeting text is never a command.
-export async function attend({cli, target, signal, emit, save, question, model, interval = 5000}: Options) {
-  const bot = createFeishuMeeting(cli);
-  const captions = createCaptions();
+export async function attend({cli, target, signal, emit, save, question, model, interval = 5000, sinceMs}: Options) {
+  if (sinceMs !== undefined && (!Number.isSafeInteger(sinceMs) || sinceMs < 0)) throw Error('Invalid start time');
+  const bot = createFeishuMeeting(cli, sinceMs);
+  const captions = createCaptions(sinceMs);
   const core = session({title:'Friday', agenda:['自由讨论']});
   let last = 0, changed = false, lastBrief = -Infinity, verified = false;
   let outcome = 'stopped', needsLeave = false, leaveFailed = false;

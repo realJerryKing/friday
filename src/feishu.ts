@@ -46,7 +46,7 @@ export function meetingNumber(target: string) {
   return match[1];
 }
 
-export function createFeishuMeeting(cli: Cli) {
+export function createFeishuMeeting(cli: Cli, sinceMs?: number) {
   let id: string | undefined;
   let cursor: string | undefined;
   let joined: Meeting | undefined;
@@ -71,6 +71,7 @@ export function createFeishuMeeting(cli: Cli) {
       if (!id || busy) throw new Error('Not in a meeting');
       const current = id;
       const args = ['vc','+meeting-events','--as','bot','--meeting-id',id,'--page-all','--format','json'];
+      if (sinceMs !== undefined) args.push('--start', String(Math.floor(sinceMs / 1000)));
       if (cursor) args.push('--page-token', cursor);
       const result = unpack<MeetingEvents>(await cli(args, signal));
       signal?.throwIfAborted();

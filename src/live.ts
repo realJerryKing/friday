@@ -76,7 +76,7 @@ async function join() {
   });
   try {
     const report = trialReport(emit);
-    const success = await attend({cli:bundledCli, target:number, signal, emit:trial ? event => {
+    const success = await attend({cli:bundledCli, target:number, signal, sinceMs:trial ? Date.now() : undefined, emit:trial ? event => {
       if (report(event) === false) process.exitCode = 1;
     } : emit,
       save:db?.save.bind(db), question:() => queue.shift(), model:flags.includes('--cloud') ? cloud : undefined});

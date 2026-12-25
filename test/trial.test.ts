@@ -46,3 +46,32 @@ test('synthetic attendance checks actual Q&A, latest five summary and all minute
     summaryReferences:5,minuteReferences:7,passed:true});
   assert.doesNotMatch(JSON.stringify(out),/private-|9000000000000000001|012345678/);
 });
+
+test('trial rejects pre-trial speech even when the platform redelivers it as a new event', async () => {
+  const sinceMs = 1800000000123;
+  const requests:string[][] = [];
+  const out:Record<string,unknown>[] = [];
+  const stop = new AbortController();
+  const meeting = {id:'9000000000000000001',start_time:'1800000000'};
+  const result = await attend({target:'012345678',signal:stop.signal,sinceMs,interval:1,
+    question:()=> '刚刚讨论了什么？',emit:e=>{
+      out.push(e);
+      if (e.kind==='answer' && requests.length===2) stop.abort();
+    },cli:async args=>{
+      if (args[1] === '+meeting-join') return JSON.stringify({ok:true,data:{meeting}});
+      if (args[1] === '+meeting-leave') return JSON.stringify({ok:true});
+      requests.push(args);
+      if (requests.length>2) throw Error('unexpected request');
+      const items = [{sentence_id:'past',text:'private-history',start_time_ms:sinceMs-1}];
+      if (requests.length===2) items.push({sentence_id:'live',text:'本轮',start_time_ms:sinceMs});
+      return JSON.stringify({ok:true,data:{meeting,has_more:false,page_token:'cursor',events:[{
+        event_type:'transcript_received',event_id:`e${requests.length}`,payload:{transcript_received_items:items},
+      }]}});
+    }});
+  assert.equal(result,true);
+  assert.deepEqual(requests.map(args=>args.slice(args.indexOf('--start'))),[
+    ['--start','1800000000'],['--start','1800000000','--page-token','cursor']]);
+  assert.doesNotMatch(JSON.stringify(out),/private-history/);
+  assert.deepEqual(out.filter(e=>e.kind==='answer').map(e=>e.evidence),[[],[{segment:'live',atMs:123,revision:1}]]);
+  assert.equal(out.at(-1)?.count,1);
+});
