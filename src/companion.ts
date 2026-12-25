@@ -3,7 +3,7 @@ import { tencentCaptions } from './tencent.ts';
 import { zoomCaptions } from './zoom.ts';
 import { trialReport } from './trial.ts';
 
-type Scope = {provider:'zoom'; meetingId:string; streamId:string} | {provider:'tencent'; meetingId:string};
+export type Scope = {provider:'zoom'; meetingId:string; streamId:string} | {provider:'tencent'; meetingId:string};
 type Options = Scope & {
   sinceMs:number;
   input:AsyncIterable<string>;

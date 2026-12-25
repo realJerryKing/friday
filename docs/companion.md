@@ -55,7 +55,7 @@ const child = spawn(process.execPath, ['src/live.ts', 'companion', 'tencent', '-
 await pipeline(authorizedLines, child.stdio[3]);
 ```
 
-进程内 `followZoom` 和 `companion` 可传 `questions: ask => { controls.on('question', ask); return () => controls.off('question', ask); }`。`controls` 必须来自本机私有输入，不可接到会议聊天或字幕事件。宿主通过 `AbortController` 停止，不把 `/stop` 传给 `ask`。离线验证：`node --test test/interactive.test.ts test/zoom-receiver.test.ts`。
+进程内 `followTencent`、`followZoom` 和 `companion` 可传 `questions: ask => { controls.on('question', ask); return () => controls.off('question', ask); }`。`controls` 必须来自本机私有输入，不可接到会议聊天或字幕事件。宿主通过 `AbortController` 停止，不把 `/stop` 传给 `ask`。离线验证：`node --test test/interactive.test.ts test/zoom-receiver.test.ts test/tencent-receiver.test.ts`。
 
 ### 全程摘录和引用回查
 
@@ -74,7 +74,37 @@ await pipeline(authorizedLines, child.stdio[3]);
 
 ### 腾讯会议的验证边界
 
-腾讯会议下一步：用可控制的测试账号新建获授权会议，在接收端完成官方回调校验、验签、解密、会议白名单和有序投递，之后才把已验证事件交给 `tencentCaptions`。目前仅处理按顺序到达的 `meeting.asr-push`，按 trace 去重、按句子 ID 更新，不保证不同 trace 的乱序更正。运行 `node --test test/tencent.test.ts` 可离线复现。不要将解码函数直接暴露到公网。
+普通参会者能看到逐字稿，不代表应用能收到推送。需要获准的创建者或管理员按[推送条件](https://cloud.tencent.com/document/product/1095/107522)完成配置，接收端按[回调服务要求](https://cloud.tencent.com/document/product/1095/51608)校验、验签、解密，再核对会议白名单并有序投递。Friday 不部署公网服务，不申请推送。标准输入模式仅接收 `meeting.asr-push`，不接受任何控制事件。
+
+#### 直接订阅腾讯会议回调
+
+在已有 Node.js 接收端内部，创建本轮专用的 `EventEmitter`。以下采用[逐字稿推送](https://cloud.tencent.com/document/product/1095/107523)和[会议结束](https://cloud.tencent.com/document/product/1095/51619)公开示例的完整明文信封，不是 HTTP 原始请求或单独的 `payload`。`approved.meeting_id` 来自本人事先选定的场次，保留字符串精度，不是九位会议号。
+
+```ts
+import { EventEmitter } from 'node:events';
+import { followTencent } from './src/tencent-receiver.ts';
+
+const bus = new EventEmitter();
+const controller = new AbortController();
+const done = followTencent(bus, {
+  meetingId: approved.meeting_id, signal: controller.signal, trial: true,
+  write: event => console.log(JSON.stringify(event)), // 仅限 trial 状态和计数
+});
+// 宿主只把通过验证、已授权且属于当前场次的事件传给本函数。
+function onVerifiedEnvelope(message) {
+  if (message.event === 'meeting.asr-push' || message.event === 'meeting.end') {
+    bus.emit(message.event, message);
+  }
+}
+// 接收端故障：bus.emit('close')。本人停止或撤回授权：controller.abort()。
+```
+
+宿主负责绑定 `onVerifiedEnvelope`、及时响应回调、监测故障、处理 `done` 的结果及异常，并在结束时解除绑定、关停本次上游订阅。`trial: true` 最长 90 秒，普通模式会显示原文，请换用私有输出。不要将会议信息、发言或本地问题写入共享日志。
+
+- 仅消费本轮开始后的发言，按 `trace_id` 去重、按句子 `sid` 更正，不推断不同 trace 的乱序。只把会议 ID、trace、句子 ID、发言时间、昵称和原文等必要字段交给解析器，不复制创建者、账号或翻译字段。
+- 只接受同场、本轮的 `meeting.end`（毫秒 `operate_time`，类型 0–3）作为上游正常结束。处理完此前排队的字幕再出纪要，重复结束通知及迟到的字幕不再采纳。全部属于其他场次的回调和旧结束通知忽略，混入目标场次的跨会批次拒绝。
+- 本人停止会立即丢弃队列；断线 `close`、上游 `error`、排队超过 64 条或格式错误均不能通过验收。每条筛选后的字幕事件最多 64 KiB，宿主还须限制原始请求大小。没有新字幕时返回 `false`。本地停止不改变平台设置。
+- 离线验证：`node --test test/tencent.test.ts test/tencent-receiver.test.ts`，尚未用真实腾讯会议验证。
 
 ### Zoom Meetings 的验证边界
 

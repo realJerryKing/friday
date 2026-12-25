@@ -60,7 +60,7 @@ node src/live.ts follow --meeting-number "<9 位会议号>" --trial
 3. 看到 `events-readable` 后说两句无敏感信息的测试语句。`--trial` 只输出状态、计数和诊断，60 秒后本地提问，90 秒停止。`passed` 要求有本轮字幕、问答和摘要引用最新片段、纪要覆盖全部最新片段且已停止读取，不能证明语义准确。`detached` 只表示停止本地跟会，不代表你已离会。失败时查[诊断码](docs/companion.md#彩排与验收诊断)；普通跟会即使正常停止，若全程没有新字幕也会非零退出。
 4. 去掉 `--trial` 可随时输入问题或 `/brief`，直接查本地已收到的字幕，不等待下一轮轮询，也不额外请求平台。终端会显示发言原文，勿共享终端或记录日志。`/stop` 或 Ctrl+C 停止读取。两种跟会方式均仅接纳启动后开始的发言，拒绝 `--save` 和 `--cloud`。停止不关闭平台转写。正式使用前须另行告知参与者处理目的、范围和停止方式。
 
-已有 Zoom RTMS 接收端时，可以在同一进程内[订阅授权字幕](docs/companion.md#直接订阅-rtmsmanager)，不必转存文件或拼接管道。其他平台与上线前核查见[跟会接入与合规边界](docs/companion.md)。
+已有可信接收端时，可以在同一进程内订阅[腾讯会议逐字稿和结束通知](docs/companion.md#直接订阅腾讯会议回调)或 [Zoom RTMS 字幕](docs/companion.md#直接订阅-rtmsmanager)，不必转存文件或拼接管道。Friday 不负责开启推送或验证公网回调。其他平台与上线前核查见[跟会接入与合规边界](docs/companion.md)。
 
 ## 接入转写程序（Node.js 24+）
 
