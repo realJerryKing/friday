@@ -96,7 +96,7 @@ export function discussion(title: string) {
       const row = core.accept(speech);
       if (row) {
         throughMs = Math.max(throughMs, row.atMs);
-        if (!paused && row.atMs>=since) { memory.accept(row); epoch++; }
+        if (!paused && row.atMs>=since) { memory.accept(row,core.ordinal(row)); epoch++; }
       }
       return row;
     },
@@ -106,7 +106,7 @@ export function discussion(title: string) {
         reset();
         const version=epoch, turn=generation;
         const result=await pulse(context(),options);
-        if (version!==epoch || turn!==generation || stopped) return {kind:'pulse',source:'local',reason:'superseded',text:'记录或提问已更新，请重新查询。',evidence:[]};
+        if (options.signal?.aborted || version!==epoch || turn!==generation || stopped) return {kind:'pulse',source:'local',reason:'superseded',text:'记录或提问已更新，请重新查询。',evidence:[]};
         refs=result.evidence.slice();
         return {...result,warnings:[...warnings]};
       }

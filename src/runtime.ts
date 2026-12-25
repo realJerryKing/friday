@@ -105,7 +105,7 @@ function sourceContext(view: View, input: string, thread = false) {
   const replaced = !!ref && String(focus.revision) !== ref[2];
   if (thread) {
     const rows = [focus];
-    const gap = view.gaps.find(g => g.start > focus.atMs && g.end !== g.start);
+    const gap = view.gaps.find(g => g.start > focus.atMs);
     let boundary = 'latest';
     for (let i=index+1; i<view.rows.length; i++) {
       const row = view.rows[i];

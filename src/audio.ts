@@ -22,6 +22,8 @@ type Options = {
   controls:(receive:(line:string)=>void)=>()=>void;
   connect:(channel:Channel, text:(value:string,start:number,end:number)=>void, fail:()=>void, signal:AbortSignal)=>Promise<Stream>;
   capture:(signal:AbortSignal)=>AsyncIterable<string>;
+  // Trusted host injection only; no environment-driven model or automatic uploads.
+  pulseModel?:(prompt:string,maxTokens:number,signal:AbortSignal)=>Promise<string>;
 };
 
 // The native helper supplies silence on the same 20 ms clock for both streams.
@@ -40,7 +42,7 @@ export function meter(stats=counters()) {
   };
 }
 
-export async function audioMeeting({mic,emit,now,controls,connect,capture}:Options) {
+export async function audioMeeting({mic,emit,now,controls,connect,capture,pulseModel}:Options) {
   const core = discussion('Friday');
   const channels:Channel[] = mic ? ['remote','mic'] : ['remote'];
   const totals = {remote:counters(),mic:counters()};
@@ -64,15 +66,19 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture}:Optio
   };
   let gapStart:number|undefined, inGap=false;
   let abort = new AbortController();
+  let pending:AbortController|undefined;
+  const cancelPulse=()=>{pending?.abort();pending=undefined;};
   let wake = ()=>{};
   let cause:Failure|undefined;
   const fail = (reason:Failure) => {
     cause ??= reason;
-    failed = true; stopped = true; abort.abort(); wake();
+    failed = true; stopped = true; cancelPulse(); abort.abort(); wake();
   };
   const detach = controls(raw=>{
     const line = raw.trim();
     if (stopped || !line) return;
+    if (line.length>500) return emit({kind:'warning',reason:'question-limit'});
+    cancelPulse();
     if (line==='/stop') { stopped=true; abort.abort(); wake(); }
     else if (line==='/pause') {
       paused=true; window.length=0; core.warn('paused'); abort.abort();
@@ -87,7 +93,20 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture}:Optio
       emit({kind:'tracking-mode',enabled:watching});
       if (watching) emit(core.queryLocal('/track'));
     }
-    else if (line.length<=500) emit(core.queryLocal(line));
+    else if (line==='/pulse' && pulseModel && !paused && !abort.signal.aborted) {
+      const task=pending=new AbortController();
+      // Never await inference on the audio path or deliver a stale answer after stop.
+      void core.query(line,{model:pulseModel,signal:task.signal}).then(result=>{
+        if (pending!==task) return;
+        pending=undefined;
+        emit(result);
+      },()=>{
+        if (pending!==task) return;
+        pending=undefined;
+        emit(core.queryLocal('/pulse'));
+      }).catch(()=>fail('processing'));
+    }
+    else emit(core.queryLocal(line));
   });
   try {
     while (!stopped) {
@@ -167,7 +186,7 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture}:Optio
         if (results.some(r=>r.status==='rejected')) fail('drain');
       }
     }
-  } finally { detach(); }
+  } finally { cancelPulse(); detach(); }
   if (failed) core.warn('interrupted');
   const {report} = await core.finish();
   for (const channel of channels) {

@@ -40,6 +40,7 @@ export function session(input: unknown) {
   check(label(title) && Array.isArray(agenda) && agenda.length && agenda.every(label), 'Invalid meeting');
   const seen = new Set<string>();
   const segments = new Map<string, Segment>();
+  const order=new WeakMap<Segment,number>();
   const changes: Change[] = [];
   const marks: Mark[] = [];
   const gaps: Span[] = [];
@@ -56,6 +57,7 @@ export function session(input: unknown) {
       if (gaps.some(g => e.atMs >= g.start && e.atMs < (g.end ?? Infinity))) return;
       if (old && e.revision <= old.revision) return;
       check(!old || old.atMs === e.atMs, 'Revision changed segment time');
+      order.set(e,old?order.get(old)!:segments.size);
       segments.set(e.segment, e);
       clock = Math.max(clock, e.atMs);
       return e;
@@ -97,7 +99,7 @@ export function session(input: unknown) {
     const shared = { title, agenda: [...agenda], status, currentTopic: changes.at(-1)?.topic ?? 1, gaps: gaps.map(g => ({...g})), rows };
     return { shared, marks: marks.filter(m => !excluded.has(segments.get(m.segment)!.atMs)).map(m => ({...m})) };
   }
-  return { accept, snapshot };
+  return { accept, snapshot, ordinal:(row:Segment)=>order.get(row) };
 }
 
 export function replay(input: unknown) {

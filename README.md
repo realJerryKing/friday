@@ -8,6 +8,8 @@ Friday 是为人与人协作而设计的 AI Agent，从会议开始。每个人�
 
 ## 周日会议准备
 
+音频命令行的 `/pulse` 默认只用本地摘录。集成方在单独取得授权后可向 `audioMeeting` 显式传入 `pulseModel`，仅由主持端 `/pulse` 请求当前段最多八条抽样文本，不发送音频。新命令、暂停、停止会取消待返回的结果；取消不撤回已经发出的数据。引用验证只核对编号和版本，不保证结论正确。`node scripts/rehearse-local.ts --restart` 用固定模拟回复测试这个接口，不连接模型服务。
+
 见 [Windows 现场清单](docs/sunday.md)。先运行 `node scripts/preflight.ts` 检查本机组件，再运行 `node scripts/rehearse-local.ts` 做双路合成演练。两步均不启动采集器。自检通过不等于已验证真实设备或取得录音许可。
 
 运行中的音频会话异常退出时，`recovery` 事件给出首个故障类别与已确认条数，随后输出 `end` 草稿。不自动保存、不重连、不切换到云端。强制杀进程不保证输出草稿。
