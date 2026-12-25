@@ -5,8 +5,11 @@ import {parseAudio} from '../src/windows-audio.ts';
 
 test('explicit source, exact FILETIME, consent and destination required',()=>{
   const args=['--pid','152','--started','133123456789012345','--consent','--levels'];
-  assert.deepEqual(parseAudio(args),{mic:false,cloud:false,native:args.slice(0,4)});
-  assert.ok(parseAudio([...args.slice(0,5),'--deepgram','--mic']).cloud);
+  assert.deepEqual(parseAudio(args),{mic:false,mode:'--levels',native:args.slice(0,4)});
+  for (const mode of ['--local','--deepgram']) {
+    assert.deepEqual(parseAudio([...args.slice(0,5),mode,'--mic']),{mic:true,mode,native:[...args.slice(0,4),'--mic']});
+  }
+  assert.throws(()=>parseAudio([...args.slice(0,5),'--local','--deepgram']));
   for (const invalid of [args.slice(0,5),args.filter(s=>s!=='--consent'),[...args,'--all'],args.with(1,'0'),args.with(3,'1')]) {
     assert.throws(()=>parseAudio(invalid));
   }

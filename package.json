@@ -11,6 +11,7 @@
     "test": "node --test test/*.test.ts"
   },
   "optionalDependencies": {
-    "@earendil-works/pi-ai": "1.11.0"
+    "@earendil-works/pi-ai": "1.11.0",
+    "sherpa-onnx-node": "2.0.4"
   }
 }

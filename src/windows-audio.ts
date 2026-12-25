@@ -4,16 +4,17 @@ import {fileURLToPath} from 'node:url';
 import {access} from 'node:fs/promises';
 import {audioMeeting} from './audio.ts';
 import {openAsr} from './asr.ts';
+import {openLocal} from './local-asr.ts';
 
 const binary = fileURLToPath(new URL('../.local/Capture.exe',import.meta.url));
-const usage = 'node src/windows-audio.ts --pid PID --started FILETIME --consent (--levels | --deepgram) [--mic]';
+const usage = 'node src/windows-audio.ts --pid PID --started FILETIME --consent (--levels | --local | --deepgram) [--mic]';
 
 export function parseAudio(args:string[]) {
   const [p,pid,s,started,consent,mode,extra] = args;
   if (p!=='--pid' || !/^[1-9]\d{0,9}$/.test(pid) || Number(pid)>2147483647 ||
       s!=='--started' || !/^[1-9]\d{16,17}$/.test(started) || consent!=='--consent' ||
-      !['--levels','--deepgram'].includes(mode) || args.length>7 || (args.length===7 && extra!=='--mic')) throw Error(usage);
-  return {mic:extra==='--mic',cloud:mode==='--deepgram',native:[p,pid,s,started,...args.slice(6)]};
+      !['--levels','--local','--deepgram'].includes(mode) || args.length>7 || (args.length===7 && extra!=='--mic')) throw Error(usage);
+  return {mic:extra==='--mic',mode,native:[p,pid,s,started,...args.slice(6)]};
 }
 
 export async function* nativeFrames(args:string[],signal:AbortSignal,diagnose?:(reason:string)=>void) {
@@ -43,15 +44,16 @@ export async function* nativeFrames(args:string[],signal:AbortSignal,diagnose?:(
 }
 
 async function main() {
-  const {mic,cloud,native} = parseAudio(process.argv.slice(2));
+  const {mic,mode,native} = parseAudio(process.argv.slice(2));
+  const cloud = mode==='--deepgram', local = mode==='--local';
   if (process.platform!=='win32' || !process.stdin.isTTY) throw Error('Interactive Windows console required');
   await access(binary);
   const key = process.env.DEEPGRAM_API_KEY;
   if (cloud && !key) throw Error('Missing key');
-  console.error(`Friday | ${cloud?'Deepgram 云转写':'仅本地电平'} | PID ${native[1]} | 麦克风${mic?'开启（独立于会议静音）':'关闭'} | /pause /resume /stop`);
+  console.error(`Friday | ${cloud?'Deepgram 云转写':local?'本地离线转写':'仅本地电平'} | PID ${native[1]} | 麦克风${mic?'开启（独立于会议静音）':'关闭'} | /pause /resume /stop`);
   const ok = await audioMeeting({mic,now:()=>performance.now(),
     capture:signal=>nativeFrames(native,signal,reason=>console.error(`Friday: ${reason}`)),
-    connect:async (_,text,fail,signal)=>cloud ? openAsr(key!,text,fail,signal) : {write(){},async close(){}},
+    connect:async (_,text,fail,signal)=>local ? openLocal(text,fail,signal) : cloud ? openAsr(key!,text,fail,signal) : {write(){},async close(){}},
     controls:receive=>{
       const input = createInterface({input:process.stdin,terminal:true});
       const stop = ()=>receive('/stop');
@@ -60,14 +62,14 @@ async function main() {
       return ()=>{ process.off('SIGINT',stop); input.close(); };
     },
     emit:event=>{
-      if (!cloud && event.kind==='audio-summary' && event.status!=='signal-detected') {
+      if (mode==='--levels' && event.kind==='audio-summary' && event.status!=='signal-detected') {
         console.error(`Friday: ${event.channel} 未检测到超过门限的声音，请核对音源和音量。`);
         process.exitCode=1;
       }
       if (event.kind==='end' && event.outcome==='interrupted') process.exitCode=1;
       console.log(JSON.stringify(event));
     }});
-  if (cloud && !ok) process.exitCode=1;
+  if (mode!=='--levels' && !ok) process.exitCode=1;
 }
 
 if (import.meta.main) main().catch(()=>{

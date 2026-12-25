@@ -1,8 +1,24 @@
-# Friday Companion · Windows 应用音频实验
+# Friday Companion · 跨平台离线识别与 Windows 应用音频实验
 
 这个入口不申请入会、不操作会议客户端，也不会在官方字幕失败时自行启动。它把授权的声音转成与字幕适配器相同的发言事件，复用本地问答和带出处的纪要。独立身份、发言与会控要另行授权和验证；会后导入也不依赖此入口。
 
-## 先用非敏感测试音验证隔离
+## 技术边界与离线模型准备
+
+Windows、macOS、Linux 共用 `audioMeeting`、识别进程和会议逻辑。采集器按来源输出 20 ms、16 kHz、单声道 PCM16 LE 帧。Windows 已有 WASAPI 进程回环；macOS 计划评估 ScreenCaptureKit，Linux 计划评估 PipeWire。后两者尚未实现；无法验证目标范围时不回退到整机采集。
+
+识别使用 [sherpa-onnx-node](https://www.npmjs.com/package/sherpa-onnx-node) 2.0.4 的 CPU 后端。上游为三个系统提供 x64 和 arm64 包，不代表所有系统版本均已实测。每路独立一个进程、一个推理线程；双路会加载两份权重。首选 [160 ms 中英双语带标点 INT8 Zipformer](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models)。160 ms 是模型分块参数，不是端到端延迟。权重不进仓库，部署或再分发前另查模型条款。
+
+在仓库根目录运行以下一次性安装（Node 24.2+、npm、GitHub CLI 和 tar）。下载约 134 MB，不涉及会议内容。运行时不下载、不需 API Key。
+
+```sh
+npm ci --include=optional --ignore-scripts
+gh release download asr-models -R k2-fsa/sherpa-onnx -p sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05.tar.bz2 -O .local/friday-model.bz2
+node -e "const b=require('fs').readFileSync('.local/friday-model.bz2');require('assert').strictEqual(require('crypto').hash('sha256',b),'8a6fca056e1a342546edd78be4d50274e2c01898e7b8ae8fc336f6410319c399')"
+```
+
+仅校验成功后执行 `tar -xf .local/friday-model.bz2 -C .local`。可用 `FRIDAY_ASR_DIR` 指向已解压的可信模型目录。跨平台自测：将 `FRIDAY_TEST_PCM` 指向包含「今天我们讨论项目计划」的合成普通话裸 PCM 文件（上述格式，不带 WAV 头），运行 `node --test test/local-asr.test.ts`。测试不打开麦克风，会播放两遍数据到识别器而不输出到扬声器。
+
+## Windows：先用非敏感测试音验证隔离
 
 Windows build 20348+、.NET Framework 4.x、Node 24.2+。在仓库根目录的交互式 PowerShell 中检查并运行构建脚本。只构建不会打开录音设备。
 
@@ -23,7 +39,15 @@ node src/windows-audio.ts --pid $target.Id --started $started --consent --levels
 
 停止后每个已选音源各输出一条 `audio-summary`。`receivedMs` 是实际收到的帧时长（含补静音，不含暂停），`aboveThresholdMs` 仅计超过电平门限的帧，不计 300 ms 的延迟回落。`--levels` 下任一路没有帧（`no-frames`）或一直低于门限（`below-threshold`）都会返回非零退出码。`signal-detected` 只说明曾收到超门限音频，不能证明是人声或应用隔离成功。全程静音的反向隔离测试预期返回 `below-threshold`。
 
-## 再做两人云转写联调
+## 优先使用离线转写
+
+```powershell
+node src/windows-audio.ts --pid $target.Id --started $started --consent --local
+```
+
+模型就绪后才开始采集。停顿断句后输出 `upsert`，时间为识别窗口起点估计，可能包含前导静音。输入 `/digest` 看本地摘录，`/source 〔a1 v1〕` 查第一条，`/stop` 提交尾句并输出纪要。终端含敏感文字，请勿共享。暂停后销毁进程，恢复时重新加载。缺少原生包或权重、两秒音频积压、识别进程异常时中断，不自动切换云服务。若未产生文字，退出码非零。
+
+## 可选：两人云转写联调
 
 确认所在地区、组织规则、与会者同意和供应商数据政策允许将音频发送至 Deepgram。通过本机安全方式设置进程环境变量 `DEEPGRAM_API_KEY`，不要在仓库、聊天、命令行参数或截图中放密钥。切换为：
 
