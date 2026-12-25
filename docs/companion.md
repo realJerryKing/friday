@@ -8,10 +8,16 @@
 | --- | --- | --- |
 | [飞书用户跟会](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/vc-v1/bot/user-guide/agent-meeting-user-guide) | 本人已在会议中，授权读取，主持人开启 AI 总结及智能体接入 | 有只读命令和模拟测试；发现会议、能读事件、有新字幕是三个独立检查点 |
 | [腾讯会议逐字稿推送](https://cloud.tencent.com/document/product/1095/107522) | 创建者开启推送，会中另开逐字稿。OAuth 应用只能接收通过对应授权创建的会议；企业应用按授权范围配置 | [推送格式](https://cloud.tencent.com/document/product/1095/107523)的合成数据测试，未部署接收服务、未接真实账号 |
-| [Zoom RTMS](https://developers.zoom.us/blueprints/meeting-transcript-quickstart/) | 不增加机器人，可传实时文本；需应用授权、接收端和开发者额度 | 文档调研，未实测 |
+| [Zoom RTMS](https://developers.zoom.us/blueprints/meeting-transcript-quickstart/) | 无需机器人入会；需管理员允许共享实时内容、应用授权、接收端及开发者额度 | 已通过合成字幕回调测试，未连真实 RTMS 流 |
 | 用户主动选择的本机音频 | 先核实平台条款、组织政策、主持人和参与者授权；仅指定应用，麦克风另选，禁止静默录制。组织禁止时不用此路线 | 待评估；已有外部字幕输入，尚无音频采集 |
 
 腾讯会议下一步：用可控制的测试账号新建获授权会议，在接收端完成官方回调校验、验签、解密、会议白名单和有序投递，之后才把已验证事件交给 `tencentCaptions`。目前仅处理按顺序到达的 `meeting.asr-push`，按 trace 去重、按句子 ID 更新，不保证不同 trace 的乱序更正。运行 `node --test test/tencent.test.ts` 可离线复现。不要将解码函数直接暴露到公网。
+
+### Zoom Meetings 的验证边界
+
+`node --test test/zoom.test.ts` 离线验证[官方示例管理器](https://github.com/zoom/rtms-samples/blob/f12bc0bbb0d43e7e06de250348ff062e681fc1f9/library/javascript/rtmsManager/mediaSocketMessageHandler.js)的 `transcript` 回调。根据[字幕修订协议](https://developers.zoom.us/docs/rtms/meetings/transcript-updates/)，发言人和句子编号共同定位片段，编号 0 有效。更新替换原文，断线后首见更正标为 `recovered`。保留首次引用时间，另返回修订后的音频时间范围。无编号的新句只能去重，不能推断对应的更正。标识仅在当前流内有效，不混用多个流的讨论对象。
+
+真实测试需要 `meeting:read:meeting_transcript` 和两个生命周期事件 `meeting.rtms_started`、`meeting.rtms_stopped`，不请求音视频。先在受控的 HTTPS 端点完成验证、验签与去重，核对已授权会议和流，再交给 `zoomCaptions` 处理已解密的有序回调。不要直接使用示例中的正文日志或默认落盘行为。收到停止通知、撤回授权或流失效时，关闭上游连接，调用解码器的 `close()` 并清理讨论状态。当前没有部署这些网络组件。
 
 ## 上线检查表
 
