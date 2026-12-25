@@ -60,6 +60,10 @@ async function main() {
       return ()=>{ process.off('SIGINT',stop); input.close(); };
     },
     emit:event=>{
+      if (!cloud && event.kind==='audio-summary' && event.status!=='signal-detected') {
+        console.error(`Friday: ${event.channel} 未检测到超过门限的声音，请核对音源和音量。`);
+        process.exitCode=1;
+      }
       if (event.kind==='end' && event.outcome==='interrupted') process.exitCode=1;
       console.log(JSON.stringify(event));
     }});

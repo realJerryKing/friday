@@ -64,10 +64,28 @@ test('separate tracks share time; pause discards buffered frames and resumes in 
   assert.ok(ok); assert.equal(starts,2);assert.equal(writes,4);assert.equal(closes,4);
   assert.deepEqual(events.filter(e=>e.kind==='upsert').map(e=>e.row.atMs),[10,0,3010,3000]);
   assert.equal(events.at(-1).count,4);
+  assert.deepEqual(events.filter(e=>e.kind==='audio-summary').map(e=>[e.channel,e.receivedMs,e.aboveThresholdMs]),
+    [['remote',40,40],['mic',40,40]]);
   assert.deepEqual(events.at(-1).digest.warnings,['paused']);
   assert.deepEqual(events.at(-1).minutes.gaps,[{start:11,end:3000}]);
   assert.deepEqual(events.at(-1).minutes.sections[0].discussion.map((d:any)=>d.speaker),
     ['本机麦克风','应用音频','本机麦克风','应用音频']);
+});
+
+test('diagnostics distinguish missing frames, silence and signal without counting meter release',async()=>{
+  for(const samples of [[],[0,0],[3,0,0]]) {
+    const summaries:unknown[]=[];
+    let stop:()=>void;
+    await audioMeeting({mic:false,now:()=>0,emit:e=>{if(e.kind==='audio-summary') summaries.push(e);},
+      controls:receive=>{stop=()=>receive('/stop');return ()=>{};},
+      connect:async()=>({write(){},async close(){}}),
+      async *capture(){
+        for(const [index,value] of samples.entries()) yield JSON.stringify({channel:'remote',atMs:index*20,pcm:Buffer.alloc(640,value).toString('base64')});
+        stop();
+      }});
+    assert.deepEqual(summaries,[{kind:'audio-summary',channel:'remote',receivedMs:samples.length*20,
+      aboveThresholdMs:samples[0]?20:0,status:!samples.length?'no-frames':samples[0]?'signal-detected':'below-threshold'}]);
+  }
 });
 
 test('unauthorized mic, malformed PCM, clock gap, lost device, ASR failure and bare EOF fail closed',async()=>{

@@ -21,6 +21,8 @@ node src/windows-audio.ts --pid $target.Id --started $started --consent --levels
 3. 输入 `/pause` 回车。停止采集并等待已提交的尾句返回，看到 `paused` 后输入 `/resume`，再播放测试音。恢复重启采集并重新检查进程启动时间。`/stop`、Ctrl+C 或输入结束停止；关闭目标进程应报告 `interrupted`，不切换到整机回环。
 4. 可选：确认 Windows 默认录音端点和独立授权后，在命令末尾加 `--mic`。只接受标记为 Microphone 或 Headset 的默认输入，不能排除自报为麦克风的虚拟设备。**即使会议中静音，本机麦克风仍可能采到声音**。使用耳机避免回声；不需要本人声音就不要加此参数。重新开始前再次检查设备。
 
+停止后每个已选音源各输出一条 `audio-summary`。`receivedMs` 是实际收到的帧时长（含补静音，不含暂停），`aboveThresholdMs` 仅计超过电平门限的帧，不计 300 ms 的延迟回落。`--levels` 下任一路没有帧（`no-frames`）或一直低于门限（`below-threshold`）都会返回非零退出码。`signal-detected` 只说明曾收到超门限音频，不能证明是人声或应用隔离成功。全程静音的反向隔离测试预期返回 `below-threshold`。
+
 ## 再做两人云转写联调
 
 确认所在地区、组织规则、与会者同意和供应商数据政策允许将音频发送至 Deepgram。通过本机安全方式设置进程环境变量 `DEEPGRAM_API_KEY`，不要在仓库、聊天、命令行参数或截图中放密钥。切换为：

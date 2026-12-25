@@ -14,12 +14,15 @@ type Options = {
 
 // The native helper supplies silence on the same 20 ms clock for both streams.
 // Activity is a level meter, not a speech classifier or a transmission gate.
-export function meter() {
+function counters() { return {receivedMs:0,aboveThresholdMs:0}; }
+
+export function meter(stats=counters()) {
   let active = false, tail = 0;
   return (frame:Buffer) => {
     let energy = 0;
     for (let i=0;i<640;i+=2) energy += frame.readInt16LE(i)**2;
-    if (energy >= 320*300**2) tail = 15;
+    stats.receivedMs+=20;
+    if (energy >= 320*300**2) { tail = 15; stats.aboveThresholdMs+=20; }
     else if (tail) tail--;
     if (active !== (tail>0)) return active = tail>0;
   };
@@ -28,6 +31,7 @@ export function meter() {
 export async function audioMeeting({mic,emit,now,controls,connect,capture}:Options) {
   const core = discussion('Friday');
   const channels:Channel[] = mic ? ['remote','mic'] : ['remote'];
+  const totals = {remote:counters(),mic:counters()};
   const origin = now();
   let stopped = false, paused = false, failed = false, serial = 0;
   let gapStart:number|undefined, inGap=false;
@@ -56,7 +60,7 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture}:Optio
       const {signal} = abort;
       const streams = new Map<Channel,Stream>();
       const next = {remote:0,mic:0};
-      const levels = {remote:meter(),mic:meter()};
+      const levels = {remote:meter(totals.remote),mic:meter(totals.mic)};
       let base = 0, sealed = false;
       try {
         emit({kind:'state',state:'connecting',channels});
@@ -112,6 +116,11 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture}:Optio
   } finally { detach(); }
   if (failed) core.warn('interrupted');
   const {report} = await core.finish();
+  for (const channel of channels) {
+    const {receivedMs,aboveThresholdMs}=totals[channel];
+    emit({kind:'audio-summary',channel,receivedMs,aboveThresholdMs,
+      status:!receivedMs?'no-frames':aboveThresholdMs?'signal-detected':'below-threshold'});
+  }
   emit({kind:'end',outcome:failed?'interrupted':'stopped',saved:false,...report});
   return !failed && report.count>0;
 }
