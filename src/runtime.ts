@@ -62,7 +62,7 @@ function category(text: string) {
   return 'statement';
 }
 
-export type CoverageWarning = 'read-retry' | 'platform-warning' | 'missing-original' | 'interrupted' | 'not-in-meeting' | 'invalid-input';
+export type CoverageWarning = 'read-retry' | 'platform-warning' | 'missing-original' | 'interrupted' | 'not-in-meeting' | 'invalid-input' | 'paused';
 
 // Sample by number of visible segments, not elapsed time: long silences and
 // bursts of late corrections must not crowd out either end of a discussion.

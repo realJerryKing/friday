@@ -31,6 +31,11 @@ export function discussion(title: string) {
   const queryLocal = (question:string) => localQuery(snapshot(),question,warnings);
   return {
     warn(reason:CoverageWarning) { warnings.add(reason); },
+    boundary(type:'pause'|'resume',atMs:number) {
+      throughMs = Math.max(throughMs + (type==='pause'?1:0),atMs);
+      core.accept({type,id:type+':'+crypto.randomUUID(),atMs:throughMs});
+      return throughMs;
+    },
     queryLocal,
     accept(speech: Speech) {
       if (speech.type !== 'speech') throw Error('Expected speech');
