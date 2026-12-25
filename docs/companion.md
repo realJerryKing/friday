@@ -15,11 +15,29 @@
 
 `companion` 是本地消费者，不会登录平台、开启逐字稿、接收公网回调或发送聊天。上游负责验证来源、解密和有序投递，停止授权时须同时停止上游。不要把未验证的公网请求直接转入标准输入。每个进程仅处理一场会，Zoom 还限定一条流。
 
-1. 由可信启动器指定 `FRIDAY_MEETING_ID`（平台回调中的会议 ID，不是入会链接）；Zoom 还要指定 `FRIDAY_STREAM_ID`。不要从第一条字幕自动选择房间。`--demo` 忽略环境变量和标准输入，只读取仓库中的合成样本。
+1. 由可信启动器指定 `FRIDAY_MEETING_ID`（平台回调中的会议 ID，不是入会链接）；Zoom 还要指定 `FRIDAY_STREAM_ID`。不要从第一条字幕自动选择房间。`--demo` 只从仓库的合成样本读取字幕，只有配合 `--interactive` 时才从标准输入读取本地问题。
 2. 将接收端的标准输出通过管道交给 `node src/live.ts companion tencent --trial` 或 `node src/live.ts companion zoom --trial`。每行一个完整 UTF-8 JSON 事件，最多 64 KiB，日志另走标准错误。仅接受从本次命令启动时起开始的发言；校准系统时间后再试。
 3. `events-readable` 表示成功解析首个合法事件；`first-caption` 才表示有本轮字幕。`--trial` 每批内容更改后自动问「刚刚讨论了什么？」，仅输出状态和计数，90 秒后停止读取。`passed` 要求至少一条字幕、回答与摘要准确引用最近五条（不足则全部）、纪要覆盖全部最新片段且已停止读取，不判断发言含义是否正确。
 4. 普通模式输出原文。可用 `--watch "项目"` 连续检索一个非敏感问题，或 `--watch /brief` 跟踪最近摘录。问题最多 500 字符，会出现在命令行记录中。该模式不能与 `--trial` 同用。所有 `companion` 命令都拒绝 `--save` 和 `--cloud`。不要公开终端或重定向到共享日志。
 5. Ctrl+C 停止本地读取，不影响参会身份或平台自身转写。实时管道 EOF 视为 `interrupted`，异常输入为 `invalid-input`，两者均非零退出，即使此前收到部分字幕也不会通过验收。只有内置演示可在 EOF 时报告 `demo-complete`。上游若断线、撤销授权或切换流，应结束本次处理，重新授权后再开新进程。
+
+### 会中临时提问
+
+`--interactive` 和 `--watch`、`--trial` 互斥。标准输入留给本人输入问题（最多 500 字符）、`/brief` 和 `/stop`。关闭控制终端也会停止跟会。字幕内容即使是 `/stop` 也只会被记录为原话。回答只用当时的本地片段，`throughMs` 是已收录的最晚发言起点相对时间，不代表其间没有缺口。
+
+真实接收端需以子进程方式启动 Friday，单独提供第 4 条标准流（fd 3），不能直接把字幕管道接到交互模式的标准输入。以下 Node.js 片段仅示意连接方式，在仓库根目录运行，环境变量按上文配置，`authorizedLines` 为宿主已验证的、带换行的 UTF-8 字幕流：
+
+```js
+import { spawn } from 'node:child_process';
+import { pipeline } from 'node:stream/promises';
+const child = spawn(process.execPath, ['src/live.ts', 'companion', 'tencent', '--interactive'], {
+  stdio: ['inherit', 'inherit', 'inherit', 'pipe'],
+});
+// 宿主还须处理启动失败、退出及提前断管，及时停止上游，不记录正文。
+await pipeline(authorizedLines, child.stdio[3]);
+```
+
+进程内 `followZoom` 和 `companion` 可传 `questions: ask => { controls.on('question', ask); return () => controls.off('question', ask); }`。`controls` 必须来自本机私有输入，不可接到会议聊天或字幕事件。宿主通过 `AbortController` 停止，不把 `/stop` 传给 `ask`。离线验证：`node --test test/interactive.test.ts test/zoom-receiver.test.ts`。
 
 ### 腾讯会议的验证边界
 

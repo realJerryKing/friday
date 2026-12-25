@@ -20,6 +20,17 @@ node src/live.ts companion zoom --demo --trial
 
 第三条只显示状态和计数。`demo: true`、`passed: true` 仅表示合成数据的问答、摘要、纪要和停止流程通过校验。接收真实数据前请先阅读[外部字幕契约](docs/companion.md#外部字幕契约)。
 
+想自己追问，用 `node src/live.ts companion zoom --demo --interactive`（也可把 `zoom` 换成 `tencent`）。看到 `ready-for-questions` 后逐行输入：
+
+```text
+项目哪天评审？
+测试报告
+/brief
+/stop
+```
+
+第一问应引用改到周二的第 2 版；第二问可查到提问和回应。`/brief` 返回最近五条以内的原文，`/stop` 输出最终纪要并退出。回答依据是当时已收到的字幕，后来的修订不会改写终端历史，需重新询问。真实字幕与本地指令必须走[独立通道](docs/companion.md#会中临时提问)。
+
 ## 飞书只读跟会（首选，Node.js 24+）
 
 本人进入经同意的测试会议，再从仓库根目录运行：
@@ -34,7 +45,7 @@ node src/live.ts follow --meeting-number "<9 位会议号>" --trial
 1. 在飞书插件连接实际参会账号。按[官方用户身份接入指南](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/vc-v1/bot/user-guide/agent-meeting-user-guide)发布应用并授权「获取会议信息」`vc:meeting.meetingevent:read`。飞书 7.68+、lark-cli 1.0.70+。无需机器人入离会权限，但仍需主持人在多人会议中开启「AI 总结」和「安全 → 允许智能体加入会议」。无法开启时不要假定跟会可以替代这两项授权。
 2. Friday 用同一用户身份从活跃会议里唯一匹配会议号，再轮询本场事件。不新增参会者，不请求入会、离会或发言，不自动切换身份。授权缺失先连接账号；`121009` / `120002` 检查本场开关；`121010` / `120003` 检查本人是否仍在会中。
 3. 看到 `events-readable` 后说两句无敏感信息的测试语句。`--trial` 只输出状态和计数，60 秒后本地提问，90 秒停止。`passed` 要求有本轮字幕、问答和摘要引用最新片段、纪要覆盖全部最新片段且已停止读取，不能证明语义准确。`detached` 只表示停止本地跟会，不代表你已离会。
-4. 去掉 `--trial` 可输入问题或 `/brief`，终端会显示发言原文，勿共享终端或记录日志。`/stop` 或 Ctrl+C 停止读取。两种跟会方式均仅接纳启动后开始的发言，拒绝 `--save` 和 `--cloud`。停止不关闭平台转写。正式使用前须另行告知参与者处理目的、范围和停止方式。
+4. 去掉 `--trial` 可随时输入问题或 `/brief`，直接查本地已收到的字幕，不等待下一轮轮询，也不额外请求平台。终端会显示发言原文，勿共享终端或记录日志。`/stop` 或 Ctrl+C 停止读取。两种跟会方式均仅接纳启动后开始的发言，拒绝 `--save` 和 `--cloud`。停止不关闭平台转写。正式使用前须另行告知参与者处理目的、范围和停止方式。
 
 已有 Zoom RTMS 接收端时，可以在同一进程内[订阅授权字幕](docs/companion.md#直接订阅-rtmsmanager)，不必转存文件或拼接管道。其他平台与上线前核查见[跟会接入与合规边界](docs/companion.md)。
 

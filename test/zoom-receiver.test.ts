@@ -7,6 +7,32 @@ import { followZoom } from '../src/zoom-receiver.ts';
 
 const fixture = readFileSync('examples/zoom.ndjson','utf8').trim().split('\n').map(line=>JSON.parse(line));
 const stopped = {meeting_uuid:'demo',rtms_stream_id:'demo-stream'};
+test('RTMS private questions: latest revisions while idle, no access after interruption or in trials',async()=>{
+  const manager = new EventEmitter();
+  const output:Record<string,any>[] = [];
+  let ask!:(line:string)=>void, removed = 0;
+  const options = {meetingId:'demo',streamId:'demo-stream',signal:new AbortController().signal,
+    questions:(handler:typeof ask)=>{ask=handler;return ()=>{removed++;};},
+    write:(e:Record<string,unknown>)=>output.push(e)};
+  await assert.rejects(followZoom(manager,{...options,trial:true}),/query mode/);
+  assert.deepEqual(manager.eventNames(),[]);
+  assert.deepEqual(output,[]);
+  const done = followZoom(manager,{...options,trial:false});
+  const now = Date.now()+1000;
+  for (const packet of [fixture[0],fixture[2]]) {
+    manager.emit('transcript',{...packet,startTime:now,endTime:now+500,timestamp:now+1000});
+    await setImmediate();
+    ask('项目');
+    assert.equal(output.at(-1)?.evidence[0].revision,packet.attribute);
+    assert.ok(output.at(-1)?.text.includes(packet.text));
+  }
+  manager.emit('meeting.rtms_interrupted',stopped);
+  assert.equal(await done,false);
+  ask('/brief');
+  assert.equal(removed,1);
+  assert.equal(output.at(-1)?.outcome,'interrupted');
+});
+
 function setup(trial=true) {
   const manager = new EventEmitter();
   const ctrl = new AbortController();

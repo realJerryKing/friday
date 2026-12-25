@@ -1,9 +1,25 @@
 import type { Speech } from './adapter.ts';
 import { session } from './meeting.ts';
-import { answer, brief, minutes } from './runtime.ts';
+import { answer, brief, localQuery, minutes } from './runtime.ts';
 
 type Inference = NonNullable<Parameters<typeof brief>[1]>;
 export type DiscussionView = ReturnType<ReturnType<typeof session>['snapshot']>['shared'];
+export type Questions = (ask:(question:string)=>void) => () => void;
+
+// Register only on a private local channel. A retained callback cannot query an
+// old session once its listener is removed, even on an upstream failure.
+export function bindQuestions(subscribe:Questions, snapshot:()=>DiscussionView,
+  signal:AbortSignal, write:(event:Record<string,unknown>)=>void) {
+  let active = true;
+  const detach = subscribe(line=>{
+    if (!active || signal.aborted) return;
+    const question = line.trim();
+    if (!question) return;
+    if (question.length>500) return write({kind:'warning',reason:'question-limit'});
+    write(localQuery(snapshot(),question));
+  });
+  return () => { active = false; detach(); };
+}
 
 // Transport owns admission, consent, retries and departure. No upstream speech
 // (including injected control events) gets to ask questions or change that state.

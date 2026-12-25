@@ -1,4 +1,4 @@
-import { discussion } from './discussion.ts';
+import { bindQuestions, discussion, type Questions } from './discussion.ts';
 import { tencentCaptions } from './tencent.ts';
 import { zoomCaptions } from './zoom.ts';
 import { trialReport } from './trial.ts';
@@ -13,6 +13,7 @@ type Options = Scope & {
   demo:boolean;
   trial:boolean;
   watch?:string;
+  questions?:Questions;
   write:(event:Record<string,unknown>) => void;
 };
 
@@ -20,7 +21,7 @@ type Options = Scope & {
 // webhook. Scope and stop come from the local operator, not the first packet.
 export async function companion(options:Options) {
   const {provider,meetingId,sinceMs,input,signal,demo,trial,watch,write} = options;
-  if (trial && watch) throw Error('Unexpected watch');
+  if ((trial && watch) || (options.questions && (trial || watch))) throw Error('Use one query mode');
   const zoom = options.provider==='zoom' ? zoomCaptions(meetingId,options.streamId,sinceMs) : undefined;
   const tencent = provider==='tencent' ? tencentCaptions(meetingId,sinceMs) : undefined;
   if (!zoom && !tencent) throw Error('Unknown source');
@@ -36,9 +37,11 @@ export async function companion(options:Options) {
   let readable = false, recovered = 0;
   // Bare EOF on a live pipe never certifies a successful stop.
   let outcome = 'interrupted';
+  let detach: (()=>void) | undefined;
   write({kind:'source',provider,demo,trial,source:'external-transcript',saved:false});
   try {
     signal.throwIfAborted();
+    if (options.questions) detach = bindQuestions(options.questions,core.snapshot,signal,write);
     for await (const line of input) {
       if (signal.aborted) break;
       if (!line.trim()) continue;
@@ -69,6 +72,7 @@ export async function companion(options:Options) {
   } catch {
     if (!signal.aborted) outcome = 'invalid-input';
   } finally {
+    detach?.();
     zoom?.close();
     emit({kind:'state',state:'follow-stopped'});
   }

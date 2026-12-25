@@ -1,7 +1,8 @@
 import { createReadStream, mkdirSync } from 'node:fs';
+import { Socket } from 'node:net';
 import { createInterface } from 'node:readline';
 import { transcripts } from './adapter.ts';
-import { discussion } from './discussion.ts';
+import { discussion, type Questions } from './discussion.ts';
 import { answer, minutes } from './runtime.ts';
 import { bundledCli, checkFollow, meetingNumber, PlatformError } from './feishu.ts';
 import { attend } from './attend.ts';
@@ -34,12 +35,13 @@ async function database() {
 }
 
 const help = `Friday · Node 24+
-  companion <zoom|tencent> [--demo] [--trial | --watch <question>]
+  companion <zoom|tencent> [--demo] [--trial | --watch <question> | --interactive]
     --demo 只使用随附模拟数据。实时模式经标准输入读取已授权的外部字幕，Ctrl+C 停止本地读取。
+    --interactive 标准输入仅用于提问、/brief 和 /stop；真实字幕须由本地启动器通过独立管道 fd 3 提供。
     环境变量 FRIDAY_MEETING_ID；Zoom 另需 FRIDAY_STREAM_ID。仅本地，不入会、不保存。
   follow --check     仅查询当前用户活跃会议数量，不读取事件或字幕。
   follow --meeting-number <9 digits or Feishu /j/ URL> [--trial]
-    本人已入会后只读跟会；/stop 或 Ctrl+C 仅停止读取，不让任何人离会。仅本地、不保存。
+    本人已入会后只读跟会；可随时提问或输入 /brief。/stop 或 Ctrl+C 仅停止读取，不让任何人离会。仅本地、不保存。
   join --meeting-number <9 digits or Feishu /j/ URL> --leave-on-stop [--save] [--cloud] [--trial]
     --trial: 90 秒无人值守测试，第 60 秒后请求最近讨论摘录，到期停止并离会。
     会中在本终端输入问题或 /brief；/leave 或 Ctrl+C 停止采集并让机器人离会。
@@ -64,6 +66,26 @@ async function cloud(prompt:string, max:number, signal:AbortSignal) {
   return piModel(prompt, max, signal);
 }
 
+function terminal() {
+  const input = createInterface({input:process.stdin, terminal:!!process.stdin.isTTY, output:process.stderr, historySize:0});
+  input.on('close',stop);
+  input.on('SIGINT',stop);
+  const questions:Questions = ask => {
+    const line = (value:string) => {
+      const q = value.trim();
+      if (q==='/stop' || q==='/leave') stop();
+      else if (q && !signal.aborted) ask(q);
+    };
+    input.on('line',line);
+    return () => {input.off('line',line);};
+  };
+  return {questions,close(){
+    input.off('close',stop);
+    input.off('SIGINT',stop);
+    input.close();
+  }};
+}
+
 async function meetingCommand(mode: 'join' | 'follow') {
   const [option, target, ...flags] = args;
   const allowed = mode === 'join' ? ['--leave-on-stop','--save','--cloud','--trial'] : ['--trial'];
@@ -73,27 +95,24 @@ async function meetingCommand(mode: 'join' | 'follow') {
   const trial = flags.includes('--trial');
   if (trial && (flags.includes('--cloud') || flags.includes('--save'))) throw Error('Trial must stay local');
   const db = flags.includes('--save') ? await database() : undefined;
-  const input = trial ? undefined : createInterface({input:process.stdin, terminal:!!process.stdin.isTTY, output:process.stderr});
-  input?.on('close', stop);
+  const input = trial ? undefined : terminal();
   const queue: string[] = [];
   const deadline = trial ? setTimeout(stop, 90_000) : undefined;
   const probe = trial ? trialProbe(emit,undefined,mode) : undefined;
-  input?.on('SIGINT', stop);
-  input?.on('line', line => {
-    const q = line.trim();
-    if (q === '/leave' || q === '/stop') stop();
-    else if (q && q.length <= 500 && queue.length < 8) queue.push(q);
-    else if (q) emit({kind:'warning',reason:'question-limit'});
-  });
+  const detach = mode==='join' ? input?.questions(q=>{
+    if (q.length<=500 && queue.length<8) queue.push(q);
+    else emit({kind:'warning',reason:'question-limit'});
+  }) : undefined;
   try {
     const success = await attend({mode, cli:bundledCli, target:number, signal, sinceMs:trial ? Date.now() : undefined, emit:probe ? event => {
       if (probe.emit(event) === false) process.exitCode = 1;
     } : emit,
-      save:db?.save.bind(db), question:probe?.question ?? (() => queue.shift()), model:flags.includes('--cloud') ? cloud : undefined});
+      save:db?.save.bind(db), questions:mode==='follow' ? input?.questions : undefined,
+      question:probe?.question ?? (mode==='join' ? () => queue.shift() : undefined), model:flags.includes('--cloud') ? cloud : undefined});
     if (!success) process.exitCode = 1;
   } finally {
     clearTimeout(deadline);
-    input?.off('close', stop);
+    detach?.();
     input?.close();
     db?.close();
   }
@@ -105,8 +124,9 @@ async function companionCommand() {
   const demo = flags[0]==='--demo';
   if (demo) flags.shift();
   const trial = flags.length===1 && flags[0]==='--trial';
+  const interactive = flags.length===1 && flags[0]==='--interactive';
   const watch = flags[1]?.trim();
-  if (flags.length && !trial && (flags.length!==2 || flags[0]!=='--watch' || !watch || watch.startsWith('--') || watch.length>500)) {
+  if (flags.length && !trial && !interactive && (flags.length!==2 || flags[0]!=='--watch' || !watch || watch.startsWith('--') || watch.length>500)) {
     throw Error('Usage');
   }
   const meetingId = demo ? 'demo' : process.env.FRIDAY_MEETING_ID ?? '';
@@ -114,14 +134,38 @@ async function companionCommand() {
   const scope = provider==='zoom' ? {provider,meetingId,streamId} as const : {provider,meetingId} as const;
   if (!meetingId.trim() || (provider==='zoom' && !streamId.trim())) throw Error('Missing scope');
   const sinceMs = demo ? 1800000000000 : Date.now();
-  const input = demo ? createReadStream(new URL(`../examples/${provider}.ndjson`,import.meta.url)) : process.stdin;
+  // Never multiplex operator commands into the untrusted transcript pipe.
+  const input = demo ? createReadStream(new URL(`../examples/${provider}.ndjson`,import.meta.url))
+    : interactive ? new Socket({fd:3,readable:true,writable:false}) : process.stdin;
+  let operator:ReturnType<typeof terminal> | undefined;
+  let ask:((question:string)=>void) | undefined;
+  const questions:Questions = handler => {
+    ask = handler;
+    return () => {ask = undefined;};
+  };
+  function startQuestions() {
+    operator = terminal();
+    operator.questions(q=>ask?.(q));
+    emit({kind:'state',state:'ready-for-questions'});
+  }
+  async function* captions() {
+    if (!demo && interactive) startQuestions();
+    yield* lines(input);
+    // Let scripted questions see the entire fixture, even on a slow disk.
+    if (demo && interactive && !signal.aborted) {
+      startQuestions();
+      await new Promise<void>(resolve=>signal.addEventListener('abort',()=>resolve(),{once:true}));
+    }
+  }
   const close = () => input.destroy();
   signal.addEventListener('abort',close,{once:true});
   const deadline = trial && !demo ? setTimeout(stop,90_000) : undefined;
   try {
-    if (!await companion({...scope,sinceMs,input:lines(input),signal,demo,trial,watch,write:emit})) process.exitCode=1;
+    if (!await companion({...scope,sinceMs,input:captions(),signal,demo,trial,watch,write:emit,
+      questions:interactive ? questions : undefined})) process.exitCode=1;
   } finally {
     clearTimeout(deadline);
+    operator?.close();
     signal.removeEventListener('abort',close);
     close();
   }

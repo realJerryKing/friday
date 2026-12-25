@@ -1,5 +1,6 @@
 import type { EventEmitter } from 'node:events';
 import { companion } from './companion.ts';
+import type { Questions } from './discussion.ts';
 
 type Options = {
   meetingId:string;
@@ -7,6 +8,7 @@ type Options = {
   signal:AbortSignal;
   trial:boolean;
   watch?:string;
+  questions?:Questions;
   write:(event:Record<string,unknown>)=>void;
 };
 
@@ -80,7 +82,7 @@ export async function followZoom(manager:EventEmitter, options:Options) {
       for (const [name,handler] of bindings) manager.on(name,handler);
     }
     return await companion({provider:'zoom',meetingId,streamId,sinceMs,signal:local.signal,trial,watch,write,
-      demo:false,input:input(),confirmedStop:()=>end==='stopped'});
+      demo:false,input:input(),questions:options.questions,confirmedStop:()=>end==='stopped'});
   } finally {
     stop.removeEventListener('abort',cancel);
     detach();

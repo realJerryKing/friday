@@ -80,7 +80,8 @@ test('live input: refuse mixed rooms, control messages, oversized deliveries, tr
 
 test('invalid companion combinations never start a source',()=>{
   for (const flags of [['zoom','--cloud'],['tencent','--save'],['tencent','--trial','--watch','项目'],
-    ['zoom','--demo','--watch','--trial'],['other','--demo']]) {
+    ['zoom','--demo','--watch','--trial'],['other','--demo'],['tencent','--interactive','--trial'],
+    ['zoom','--demo','--interactive','--watch','问题']]) {
     const result = run(flags);
     assert.equal(result.status,1);
     assert.equal(result.stdout,'');

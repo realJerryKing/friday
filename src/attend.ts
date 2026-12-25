@@ -1,7 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { createFeishuMeeting, followMeeting, PlatformError, type Cli } from './feishu.ts';
 import { createCaptions, meetingEnded } from './captions.ts';
-import { discussion, type DiscussionView } from './discussion.ts';
+import { bindQuestions, discussion, type DiscussionView, type Questions } from './discussion.ts';
 
 type Options = {
   mode?: 'join' | 'follow';
@@ -11,6 +11,7 @@ type Options = {
   emit: (event: Record<string,unknown>) => void;
   save?: (id: string, view: DiscussionView) => void;
   question?: () => string | undefined;
+  questions?: Questions;
   model?: (prompt:string, limit:number, signal:AbortSignal) => Promise<string>;
   interval?: number;
   sinceMs?: number;
@@ -18,8 +19,9 @@ type Options = {
 
 // Only join authorizes a bot's arrival and departure. Follow is local and read-only.
 // Only a local question queue can initiate Q&A. Meeting text is never a command.
-export async function attend({cli, target, signal, emit, save, question, model, interval = 5000, sinceMs, mode = 'join'}: Options) {
+export async function attend({cli, target, signal, emit, save, question, questions, model, interval = 5000, sinceMs, mode = 'join'}: Options) {
   if (mode !== 'join' && mode !== 'follow') throw Error('Invalid mode');
+  if (questions && (mode !== 'follow' || question)) throw Error('Use one local follow channel');
   if (mode === 'follow' && (save || model)) throw Error('Follow must stay local');
   if (mode === 'follow') sinceMs ??= Date.now();
   if (sinceMs !== undefined && (!Number.isSafeInteger(sinceMs) || sinceMs < 0)) throw Error('Invalid start time');
@@ -30,9 +32,12 @@ export async function attend({cli, target, signal, emit, save, question, model, 
   let outcome = 'stopped', needsLeave = false, leaveFailed = false;
   let key = '';
   let failures = 0;
+  let detach: (()=>void) | undefined;
   signal.throwIfAborted();
   emit({kind:'state', state:bot ? 'joining' : 'discovering'});
   try {
+    if (questions) detach = bindQuestions(questions,core.snapshot,signal,emit);
+    signal.throwIfAborted();
     const source = bot ? {id:(await bot.join(target)).id, events:bot.events} : await followMeeting(cli,target,sinceMs!,signal);
     needsLeave = !!bot;
     key = `${bot ? 'vc' : 'follow'}-${source.id}`;
@@ -96,6 +101,7 @@ export async function attend({cli, target, signal, emit, save, question, model, 
       emit({kind:'error', reason:error instanceof PlatformError ? error.message : '无法确认平台响应或处理记录，请核实参会列表', code:error instanceof PlatformError ? error.code : undefined});
     }
   } finally {
+    detach?.();
     if (bot && needsLeave) {
       try { await bot.leave(); }
       catch { leaveFailed = true; }
