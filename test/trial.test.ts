@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { trialReport } from '../src/trial.ts';
+import { trialProbe, trialReport } from '../src/trial.ts';
 import { attend } from '../src/attend.ts';
 
 test('trial reports only counters; empty or stale minutes cannot pass', () => {
   const out:unknown[] = [];
   const report = trialReport(e => out.push(e));
-  const ref = {segment:'private-id',revision:1};
+  const ref = {segment:'private-id',revision:1,atMs:0};
   report({kind:'state',state:'events-readable',id:'private-key'});
   report({kind:'state',state:'left',id:'private-key'});
   const end = {kind:'end',saved:false,outcome:'stopped',minutes:{sections:[{discussion:[{text:'private-text',evidence:ref}]}]}};
@@ -17,9 +17,67 @@ test('trial reports only counters; empty or stale minutes cannot pass', () => {
   assert.equal(report(end),false);
   const complete = {...end,summary:{text:'private-summary', evidence:[ref]}};
   assert.equal(report(complete),true);
+  assert.equal(report({...complete,minutes:{sections:[{discussion:[{evidence:ref},{evidence:ref}]}]}}),false);
+  report({kind:'answer',evidence:[ref,{...ref,revision:0}]});
+  assert.equal(report(complete),false);
+  report({kind:'answer',evidence:[ref]});
   report({kind:'upsert',row:{...ref,revision:2}});
   assert.equal(report(complete),false);
   assert.equal(report({...complete,minutes:{sections:[{discussion:[{evidence:{...ref,revision:2}}]}]}}),false);
+  assert.doesNotMatch(JSON.stringify(out),/private-/);
+});
+
+test('trial checks both recaps against the five most recent final versions, not just counts', () => {
+  const report = trialReport(()=>{});
+  const refs = Array.from({length:6},(_,i)=>({segment:`s${i}`,revision:1,atMs:i*10}));
+  report({kind:'state',state:'events-readable'});
+  for (const row of refs.toReversed()) report({kind:'upsert',row});
+  const evidence = refs.slice(-5);
+  report({kind:'answer',evidence});
+  report({kind:'state',state:'left'});
+  const end = {kind:'end',saved:false,outcome:'stopped',summary:{evidence},
+    minutes:{sections:[{discussion:refs.map(evidence=>({evidence}))}]}};
+  assert.equal(report(end),true);
+  for (const invalid of [refs.slice(0,5),evidence.toReversed(),[...evidence.slice(0,4),{...refs[5],atMs:51}]]) {
+    assert.equal(report({...end,summary:{evidence:invalid}}),false);
+  }
+  const corrected = {...refs[5],revision:2};
+  report({kind:'upsert',row:corrected});
+  const updated = refs.with(5,corrected);
+  const fixedEnd = {...end,summary:{evidence:updated.slice(-5)},
+    minutes:{sections:[{discussion:updated.map(evidence=>({evidence}))}]}};
+  assert.equal(report(fixedEnd),false);
+  report({kind:'answer',evidence:updated.slice(-5)});
+  assert.equal(report(fixedEnd),true);
+});
+
+test('trial waits for late speech, ignores duplicate deliveries and refreshes corrected answers before leaving', async () => {
+  const out:Record<string,unknown>[] = [];
+  let now = 0;
+  const probe = trialProbe(e=>out.push(e),()=>now);
+  const ctrl = new AbortController();
+  const meeting = {id:'9000000000000000001',start_time:'1800000000'};
+  const speech = (version:number) => ({event_type:'transcript_received',event_id:`e${version}`,
+    payload:{transcript_received_items:[{sentence_id:'private-id',text:`private-${version}`,start_time_ms:1800000000010}]}});
+  const pages = [[],[],[speech(1)],[speech(1)],[speech(2)]];
+  const calls:string[] = [];
+  const answerTimes:number[] = [];
+  const result = await attend({target:'012345678',signal:ctrl.signal,interval:1,question:probe.question,
+    emit:e=>{
+      probe.emit(e);
+      if (e.kind==='answer') {answerTimes.push(now); if (now===75000) ctrl.abort();}
+    },cli:async ([,cmd])=>{
+      calls.push(cmd);
+      if (cmd==='+meeting-join') return JSON.stringify({ok:true,data:{meeting}});
+      if (cmd==='+meeting-leave') return JSON.stringify({ok:true});
+      if (!pages.length) throw Error('unexpected poll');
+      now = 80_000 - pages.length*5000;
+      return JSON.stringify({ok:true,data:{meeting,events:pages.shift(),has_more:false}});
+    }});
+  assert.equal(result,true);
+  assert.deepEqual(answerTimes,[65000,75000]);
+  assert.deepEqual(calls,['+meeting-join',...Array(5).fill('+meeting-events'),'+meeting-leave']);
+  assert.equal(out.at(-1)?.passed,true);
   assert.doesNotMatch(JSON.stringify(out),/private-/);
 });
 

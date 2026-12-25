@@ -5,7 +5,7 @@ import { session } from './meeting.ts';
 import { answer, brief, minutes } from './runtime.ts';
 import { bundledCli, meetingNumber } from './feishu.ts';
 import { attend } from './attend.ts';
-import { trialReport } from './trial.ts';
+import { trialProbe } from './trial.ts';
 
 async function* lines(input: AsyncIterable<Buffer>) {
   let tail = Buffer.alloc(0);
@@ -66,7 +66,7 @@ async function join() {
   input?.on('close', stop);
   const queue: string[] = [];
   const deadline = trial ? setTimeout(stop, 90_000) : undefined;
-  const recap = trial ? setTimeout(() => queue.push('刚刚讨论了什么？'), 60_000) : undefined;
+  const probe = trial ? trialProbe(emit) : undefined;
   input?.on('SIGINT', stop);
   input?.on('line', line => {
     const q = line.trim();
@@ -75,15 +75,13 @@ async function join() {
     else if (q) emit({kind:'warning',reason:'question-limit'});
   });
   try {
-    const report = trialReport(emit);
-    const success = await attend({cli:bundledCli, target:number, signal, sinceMs:trial ? Date.now() : undefined, emit:trial ? event => {
-      if (report(event) === false) process.exitCode = 1;
+    const success = await attend({cli:bundledCli, target:number, signal, sinceMs:trial ? Date.now() : undefined, emit:probe ? event => {
+      if (probe.emit(event) === false) process.exitCode = 1;
     } : emit,
-      save:db?.save.bind(db), question:() => queue.shift(), model:flags.includes('--cloud') ? cloud : undefined});
+      save:db?.save.bind(db), question:probe?.question ?? (() => queue.shift()), model:flags.includes('--cloud') ? cloud : undefined});
     if (!success) process.exitCode = 1;
   } finally {
     clearTimeout(deadline);
-    clearTimeout(recap);
     input?.off('close', stop);
     input?.close();
     db?.close();
