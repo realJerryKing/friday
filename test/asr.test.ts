@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { openAsr } from '../src/asr.ts';
+import { audioMeeting } from '../src/audio.ts';
 
 class FakeSocket {
   static OPEN = 1;
@@ -38,6 +39,40 @@ function setup(t: TestContext,signal?:AbortSignal) {
   const opening = openAsr('synthetic', text, failure,signal);
   return { opening, socket: FakeSocket.current, text, failure };
 }
+
+test('synthetic PCM through ASR protocol, local question and cited minutes',async t=>{
+  const original=globalThis.WebSocket;
+  t.after(()=>{globalThis.WebSocket=original;});
+  globalThis.WebSocket=FakeSocket as unknown as typeof WebSocket;
+  const events:Record<string,unknown>[]=[];
+  let command:(line:string)=>void;
+  const ok=await audioMeeting({mic:false,now:()=>0,emit:event=>events.push(event),
+    controls:receive=>{command=receive;return ()=>{};},
+    connect:(_,send,fail,signal)=>{
+      const pending=openAsr('synthetic',send,fail,signal);
+      FakeSocket.current.onopen();
+      return pending;
+    },
+    async *capture(){
+      const pcm=Buffer.alloc(640,3).toString('base64');
+      for(let i=0;i<70;i++) yield JSON.stringify({channel:'remote',atMs:i*20,pcm});
+      const socket=FakeSocket.current;
+      socket.result('草稿',false);
+      socket.result('项目周二评审');
+      command('项目');
+      command('/stop');
+      setImmediate(()=>socket.onmessage({data:JSON.stringify({type:'Metadata'})}));
+    }});
+  assert.ok(ok);
+  assert.equal(FakeSocket.current.sent.length,71);
+  assert.equal(FakeSocket.current.sent.at(-1),'{"type":"CloseStream"}');
+  assert.doesNotMatch(JSON.stringify(events),/草稿/);
+  for(const kind of ['answer','end']) {
+    const output=JSON.stringify(events.find(e=>e.kind===kind));
+    assert.match(output,/项目周二评审/);
+    assert.match(output,/a1/);
+  }
+});
 
 test('中止未完成的握手不等超时，不触发断线告警',async t=>{
   const controller=new AbortController();
