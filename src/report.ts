@@ -2,6 +2,7 @@ import type { DiscussionView } from './discussion.ts';
 import { escapeMarkdown } from './meeting.ts';
 import { digest, type CoverageWarning } from './runtime.ts';
 import { track } from './tracker.ts';
+import { cues } from './cues.ts';
 
 const warningText: Record<CoverageWarning, string> = {
   'read-retry': '读取曾重试，可能漏收发言',
@@ -62,6 +63,11 @@ export function renderReport(view: DiscussionView, warnings: CoverageWarning[]):
     lines.push('', `### ${title}`, '');
     if (!items.length) lines.push('未识别到相关线索。');
     else lines.push(...items.map(quote));
+  }
+  const review = cues(view);
+  if (review.prompts.length) {
+    lines.push('', '## 主持人复核提示', '', review.notice);
+    for (const prompt of review.prompts) lines.push(`- ${plain(prompt)}`);
   }
   return lines.join('\n') + '\n';
 }
