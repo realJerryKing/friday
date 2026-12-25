@@ -5,6 +5,7 @@ import { session } from './meeting.ts';
 import { answer, brief, minutes } from './runtime.ts';
 import { bundledCli, meetingNumber } from './feishu.ts';
 import { attend } from './attend.ts';
+import { trialReport } from './trial.ts';
 
 async function* lines(input: AsyncIterable<Buffer>) {
   let tail = Buffer.alloc(0);
@@ -74,7 +75,10 @@ async function join() {
     else if (q) emit({kind:'warning',reason:'question-limit'});
   });
   try {
-    const success = await attend({cli:bundledCli, target:number, signal, emit,
+    const report = trialReport(emit);
+    const success = await attend({cli:bundledCli, target:number, signal, emit:trial ? event => {
+      if (report(event) === false) process.exitCode = 1;
+    } : emit,
       save:db?.save.bind(db), question:() => queue.shift(), model:flags.includes('--cloud') ? cloud : undefined});
     if (!success) process.exitCode = 1;
   } finally {
