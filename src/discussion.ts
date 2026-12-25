@@ -3,6 +3,7 @@ import {track} from './tracker.ts';
 import {renderReport} from './report.ts';
 import {cues} from './cues.ts';
 import {rollingMemory} from './rolling.ts';
+import {review} from './review.ts';
 import {pulse,pulseLocal} from './runtime.ts';
 import { session } from './meeting.ts';
 import { answer, brief, digest, localQuery, minutes, type CoverageWarning } from './runtime.ts';
@@ -51,6 +52,12 @@ export function discussion(title: string) {
       return {...result,warnings:[...warnings]};
     }
     const view=snapshot();
+    if (question==='/review') {
+      const result=review(view);
+      reset();
+      if (!stopped) refs=result.evidence.map(ref=>({...ref}));
+      return {...result,warnings:[...warnings]};
+    }
     if (question==='/report') return {kind:'report',source:'local',markdown:renderReport(view,[...warnings])};
     if (question==='/cues') return {kind:'cues',source:'local',candidates:cues(view),warnings:[...warnings]};
     const next=follow.exec(question);
@@ -103,7 +110,7 @@ export function discussion(title: string) {
         refs=result.evidence.slice();
         return {...result,warnings:[...warnings]};
       }
-      if (follow.test(question) || /^\/(?:track|report|digest|thread|source|cues|follow)(?:\s|$)/.test(question)) return queryLocal(question);
+      if (follow.test(question) || /^\/(?:track|report|digest|thread|source|cues|follow|review)(?:\s|$)/.test(question)) return queryLocal(question);
       reset();
       const turn=generation;
       const view = snapshot();

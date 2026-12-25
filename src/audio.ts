@@ -1,4 +1,6 @@
 import {discussion} from './discussion.ts';
+import {links} from './links.ts';
+import type {Speech} from './adapter.ts';
 
 type Channel = 'remote' | 'mic';
 type Emit = (event:Record<string,unknown>)=>void;
@@ -35,6 +37,21 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture}:Optio
   const origin = now();
   let stopped = false, paused = false, failed = false, serial = 0;
   let watching = false;
+  let coaching=false, lastHint=-Infinity;
+  const window:Speech[]=[];
+  const consider=(row:Speech)=>{
+    window.push(row);
+    if (window.length>4) window.shift();
+    if (window.length!==4 || now()-lastHint<60000) return;
+    const rows=window.map(s=>({...s,topic:1})).sort((a,b)=>a.atMs-b.atMs);
+    if (rows[0].segment!==window[0].segment || rows[1].atMs===rows[0].atMs) return;
+    const first=links({gaps:[],rows})
+      .find(m=>m.question.segment===rows[0].segment);
+    if (!first || first.response) return;
+    lastHint=now();
+    emit({kind:'coach',source:'local',question:first.question,text:rows[0].text,
+      prompt:'后三条发言未匹配到相关关键词。要回看原问题吗？这不代表问题尚未解决。'});
+  };
   let gapStart:number|undefined, inGap=false;
   let abort = new AbortController();
   let wake = ()=>{};
@@ -44,9 +61,13 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture}:Optio
     if (stopped || !line) return;
     if (line==='/stop') { stopped=true; abort.abort(); wake(); }
     else if (line==='/pause') {
-      paused=true; core.warn('paused'); abort.abort();
+      paused=true; window.length=0; core.warn('paused'); abort.abort();
       if (!inGap) gapStart ??= Math.round(now()-origin);
     } else if (line==='/resume') { paused=false; wake(); }
+    else if (line==='/coach on' || line==='/coach off') {
+      coaching=line==='/coach on'; window.length=0;
+      emit({kind:'coach-mode',enabled:coaching});
+    }
     else if (line==='/track on' || line==='/track off') {
       watching=line==='/track on';
       emit({kind:'tracking-mode',enabled:watching});
@@ -85,6 +106,7 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture}:Optio
                 speaker:channel==='mic'?'本机麦克风':'应用音频', atMs:base+Math.round(start)});
               emit({kind:'upsert',row});
               if (watching && !signal.aborted) emit(core.queryLocal('/track'));
+              if (coaching && row && !signal.aborted) consider(row);
             } catch { fail(); }
           },()=>{ if (!sealed) fail(); },signal);
           streams.set(channel,stream);

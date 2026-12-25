@@ -132,6 +132,42 @@ test('only operator controls can enable tracking; stop watching preserves final 
   assert.equal(events.at(-1).tracking.actionCandidates[0].evidence.segment,'a3');
 });
 
+test('coach is private opt-in, rate limited, and ignores matching replies',async()=>{
+  const hints:unknown[]=[];
+  let command!:(line:string)=>void;
+  const q='芯片预算是多少？';
+  const texts=['/coach on',q,'甲','乙','丙',q,'芯片预算十万元。','乙','丙',q,'甲','乙','丙',q,'甲','乙','丙',q,'甲','乙','丙'];
+  let i=0;
+  await audioMeeting({mic:false,now:()=>i*20,emit:e=>{if(e.kind==='coach') hints.push(e.question);},
+    controls:receive=>{command=receive;return ()=>{};},
+    connect:async (_,send)=>({write(){send(texts[i],i*20,i*20+20);},async close(){}}),
+    async *capture(){
+      for(;i<texts.length;i++){
+        if(i===5) command('/coach on');
+        if(i===17) command('/coach off');
+        yield frame('remote',i*20);
+      }
+      command('/stop');
+    }});
+  assert.deepEqual(hints,[{segment:'a10',atMs:180,revision:1}]);
+});
+
+test('coach never connects an earlier question to speech after a pause',async()=>{
+  let command!:(line:string)=>void;
+  let pass=0,hints=0;
+  const ok=await audioMeeting({mic:false,now:()=>pass*1000,emit:e=>{
+    if(e.kind==='coach') hints++;
+    if(e.kind==='state' && e.state==='paused') command('/resume');
+  },controls:receive=>{command=receive;return ()=>{};},
+    connect:async (_,send)=>{let at=0; return {write(){send(pass===1?'芯片采购需要多久？':'收到。',at,at+20);at+=20;},async close(){}};},
+    async *capture(){
+      pass++;
+      if(pass===1){command('/coach on');yield frame();command('/pause');}
+      else {for(let t=0;t<60;t+=20) yield frame('remote',t);command('/stop');}
+    }});
+  assert(ok);assert.equal(pass,2);assert.equal(hints,0);
+});
+
 test('diagnostics distinguish missing frames, silence and signal without counting meter release',async()=>{
   for(const samples of [[],[0,0],[3,0,0]]) {
     const summaries:unknown[]=[];

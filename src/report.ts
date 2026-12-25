@@ -3,6 +3,7 @@ import { escapeMarkdown } from './meeting.ts';
 import { digest, type CoverageWarning } from './runtime.ts';
 import { track } from './tracker.ts';
 import { cues } from './cues.ts';
+import {review} from './review.ts';
 
 const warningText: Record<CoverageWarning, string> = {
   'read-retry': '读取曾重试，可能漏收发言',
@@ -64,10 +65,18 @@ export function renderReport(view: DiscussionView, warnings: CoverageWarning[]):
     if (!items.length) lines.push('未识别到相关线索。');
     else lines.push(...items.map(quote));
   }
-  const review = cues(view);
-  if (review.prompts.length) {
-    lines.push('', '## 主持人复核提示', '', review.notice);
-    for (const prompt of review.prompts) lines.push(`- ${plain(prompt)}`);
+  const pairs=review(view);
+  if (pairs.items.length) {
+    lines.push('', '## 问题与后续发言', '', '最近至多八个疑问。共同关键词只能提示关联，不能判定是否已解决。', '');
+    for (const {question:q,questionText,response:r,responseText,terms} of pairs.items) {
+      lines.push(`- ${stamp(q.atMs)} ${plain(questionText)} 〔${plain(q.segment)} v${q.revision}〕`);
+      lines.push(r ? `  - 可能相关（${plain(terms.join('、'))}）：${stamp(r.atMs)} ${plain(responseText!)} 〔${plain(r.segment)} v${r.revision}〕` : '  - 未匹配到后续发言，请人工核对。');
+    }
+  }
+  const {prompts,notice} = cues(view);
+  if (prompts.length) {
+    lines.push('', '## 主持人复核提示', '', notice);
+    for (const prompt of prompts) lines.push(`- ${plain(prompt)}`);
   }
   return lines.join('\n') + '\n';
 }
