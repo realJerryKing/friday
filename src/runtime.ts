@@ -93,15 +93,31 @@ export function digest(view: View, warnings: ReadonlySet<CoverageWarning> = new 
 
 // Pasting a displayed citation checks its exact revision. Never present a
 // replacement as though it were the original, or look up another meeting.
-function sourceContext(view: View, input: string) {
+function sourceContext(view: View, input: string, thread = false) {
+  const kind = thread ? 'thread' : 'source-context';
   const ref = /^〔(.+) v([1-9]\d*)〕$/u.exec(input);
   const id = ref ? ref[1] : input;
   const index = view.rows.findIndex(row => row.segment === id);
-  if (index < 0) return {kind:'source-context', source:'local', reason:'no-evidence', evidence:[], text:'当前记录中没有这个片段。'};
+  if (index < 0) return {kind, source:'local', reason:'no-evidence', evidence:[], text:'当前记录中没有这个片段。'};
   const focus = view.rows[index];
+  const replaced = !!ref && String(focus.revision) !== ref[2];
+  if (thread) {
+    const rows = [focus];
+    const gap = view.gaps.find(g => g.start > focus.atMs && g.end !== g.start);
+    let boundary = 'latest';
+    for (let i=index+1; i<view.rows.length; i++) {
+      const row = view.rows[i];
+      if (gap && row.atMs>=gap.start) { boundary='gap'; break; }
+      if (row.topic!==focus.topic) { boundary='topic'; break; }
+      if (rows.length===6) { boundary='limit'; break; }
+      rows.push(row);
+    }
+    return {kind, ...local(rows,false), focus:citation(focus), boundary,
+      reason:replaced ? 'revision-mismatch' : 'current',
+      notice:(replaced ? '引用已变化，以下从最新版本开始。' : '')+'后续发言按时间排列，不一定是对该问题的回答。'};
+  }
   const rows = view.rows.slice(Math.max(0,index-1),index+2).filter(row => row.topic === focus.topic &&
     !view.gaps.some(gap => gap.start > Math.min(row.atMs,focus.atMs) && gap.start <= Math.max(row.atMs,focus.atMs)));
-  const replaced = !!ref && String(focus.revision) !== ref[2];
   return {kind:'source-context', ...local(rows,false), focus:citation(focus),
     reason:replaced ? 'revision-mismatch' : 'current',
     notice:replaced ? '所引版本与当前版本不符，以下仅显示最新原文及相邻发言。' : '当前版本及相邻发言。'};
@@ -112,6 +128,7 @@ function sourceContext(view: View, input: string) {
 export function localQuery(view: View, question: string, warnings?: ReadonlySet<CoverageWarning>) {
   if (question === '/track') return {kind:'tracking', ...track(view.rows), warnings:[...(warnings ?? [])]};
   if (question === '/digest') return {kind:'digest', ...digest(view,warnings)};
+  if (/^\/thread(?:\s|$)/.test(question)) return {...sourceContext(view,question.slice(7).trim(),true),warnings:[...(warnings ?? [])]};
   if (/^\/source(?:\s|$)/.test(question)) return sourceContext(view,question.slice(7).trim());
   const recap = question === '/brief';
   return {kind:recap ? 'brief' : 'answer', ...local(recap ? recent(view) : retrieve(view,question),recap),

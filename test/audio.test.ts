@@ -19,6 +19,43 @@ function frame(channel='remote',atMs=0) {
   return JSON.stringify({channel,atMs,pcm:Buffer.alloc(640,3).toString('base64')});
 }
 
+test('both handshakes start together and capture waits for both',async()=>{
+  const remote=Promise.withResolvers<void>();
+  const events:string[]=[];
+  let stop:()=>void;
+  const meeting=audioMeeting({mic:true,now:()=>0,emit:()=>{},
+    controls:receive=>{stop=()=>receive('/stop');return ()=>{};},
+    async connect(channel){
+      events.push(channel);
+      if(channel==='remote') await remote.promise;
+      events.push(`${channel} ready`);
+      return {write(){},async close(){}};
+    },
+    async *capture(){events.push('capture');stop();}
+  });
+  await new Promise<void>(resolve=>setImmediate(resolve));
+  assert.deepEqual(events,['remote','mic','mic ready']);
+  remote.resolve();
+  await meeting;
+  assert.deepEqual(events.slice(3),['remote ready','capture']);
+});
+
+test('handshake failure aborts the peer and closes even a late success before ending',async()=>{
+  const events:string[]=[];
+  await audioMeeting({mic:true,now:()=>0,controls:()=>()=>{},
+    emit:e=>{if(e.kind==='end') events.push(String(e.outcome));},
+    async connect(channel,_,__,signal){
+      if(channel==='mic') throw Error('unavailable');
+      await new Promise<void>(resolve=>signal.addEventListener('abort',()=>resolve(),{once:true}));
+      events.push('aborted');
+      await new Promise<void>(resolve=>setImmediate(resolve));
+      return {write(){},async close(){events.push('closed');}};
+    },
+    async *capture(){events.push('capture');}
+  });
+  assert.deepEqual(events,['aborted','closed','interrupted']);
+});
+
 test('stop during second handshake closes the first connection without starting capture',async()=>{
   let stop:()=>void, closed=0, starts=0, outcome:unknown;
   await audioMeeting({mic:true,now:()=>0,emit:e=>{outcome=e.outcome;},

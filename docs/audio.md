@@ -27,7 +27,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/sample-zh.ps1
 node scripts/bench-asr.ts
 ```
 
-基准从 `.local/test-zh.pcm` 按 20 ms 送帧，依次测单路、双路。每路输入同一句两次，中间静音两秒，分别检查正常断句和停止时尾句。`startupMs` 包括所有进程串行启动；`firstFinalFromPlaybackMs` 包括说话时间；`estimatedFirstFinalAfterSpeechMs` 从最后一个达到电平门限的帧估算，不等于人工标注的尾音延迟。`tailFinalFromStopMs` 是停止送帧到收到尾句的时间，`drainMs` 还包含退出时间。`ok` 仅表示两阶段都有输出，不测字错率。未测试三小时稳定性。
+基准从 `.local/test-zh.pcm` 按 20 ms 送帧，依次测单路、双路。每路输入同一句两次，中间静音两秒，分别检查正常断句和停止时尾句。`startupMs` 从发起并发启动计到全部识别进程就绪；`firstFinalFromPlaybackMs` 包括说话时间；`estimatedFirstFinalAfterSpeechMs` 从最后一个达到电平门限的帧估算，不等于人工标注的尾音延迟。`tailFinalFromStopMs` 是停止送帧到收到尾句的时间，`drainMs` 还包含退出时间。`ok` 仅表示两阶段都有输出，不测字错率。未测试三小时稳定性。
 
 ## Windows：先用非敏感测试音验证隔离
 

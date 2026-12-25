@@ -64,14 +64,17 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture}:Optio
       }
       abort = new AbortController();
       const {signal} = abort;
+      const onError = (error:unknown) => {
+        if (!signal.aborted || error!==signal.reason) fail();
+      };
       const streams = new Map<Channel,Stream>();
       const next = {remote:0,mic:0};
       const levels = {remote:meter(totals.remote),mic:meter(totals.mic)};
       let base = 0, sealed = false;
       try {
         emit({kind:'state',state:'connecting',channels});
-        for (const channel of channels) {
-          if (signal.aborted) break;
+        const open = async (channel:Channel) => {
+          if (signal.aborted) return;
           const stream = await connect(channel,(text,start,end)=>{
             if (sealed || failed) return;
             if (!Number.isFinite(start) || !Number.isFinite(end) || start<0 || end<start ||
@@ -85,7 +88,9 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture}:Optio
             } catch { fail(); }
           },()=>{ if (!sealed) fail(); },signal);
           streams.set(channel,stream);
-        }
+        };
+        // Abort siblings on first failure, but collect late successes for cleanup.
+        await Promise.all(channels.map(channel=>open(channel).catch(onError)));
         if (signal.aborted) continue;
         base = Math.round(now()-origin);
         if (inGap) { base=core.boundary('resume',base); inGap=false; }
@@ -109,7 +114,7 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture}:Optio
         }
         if (!signal.aborted) fail();
       } catch (error) {
-        if (!signal.aborted || error!==signal.reason) fail();
+        onError(error);
       }
       finally {
         const results = await Promise.allSettled([...streams.values()].map(async s=>s.close()));

@@ -1,5 +1,6 @@
 import type { Speech } from './adapter.ts';
 import {track} from './tracker.ts';
+import {renderReport} from './report.ts';
 import { session } from './meeting.ts';
 import { answer, brief, digest, localQuery, minutes, type CoverageWarning } from './runtime.ts';
 
@@ -9,7 +10,7 @@ export type Questions = (ask:(question:string)=>void) => () => void;
 
 // Register only on a private local channel. A retained callback cannot query an
 // old session once its listener is removed, even on an upstream failure.
-export function bindQuestions(subscribe:Questions, query:(question:string)=>ReturnType<typeof localQuery>,
+export function bindQuestions(subscribe:Questions, query:(question:string)=>Record<string,unknown>,
   signal:AbortSignal, write:(event:Record<string,unknown>)=>void) {
   let active = true;
   const detach = subscribe(line=>{
@@ -29,7 +30,9 @@ export function discussion(title: string) {
   let throughMs = 0, stopped = false;
   const warnings = new Set<CoverageWarning>();
   const snapshot = () => core.snapshot().shared;
-  const queryLocal = (question:string) => localQuery(snapshot(),question,warnings);
+  const queryLocal = (question:string) => question==='/report'
+    ? {kind:'report',source:'local',markdown:renderReport(snapshot(),[...warnings])}
+    : localQuery(snapshot(),question,warnings);
   return {
     warn(reason:CoverageWarning) { warnings.add(reason); },
     boundary(type:'pause'|'resume',atMs:number) {
@@ -47,7 +50,7 @@ export function discussion(title: string) {
     },
     snapshot,
     async query(question: string, options: Inference = {}) {
-      if (question==='/track') return queryLocal(question);
+      if (/^\/(?:track|report|digest|thread|source)(?:\s|$)/.test(question)) return queryLocal(question);
       const view = snapshot();
       const until = throughMs;
       const recap = question === '/brief';

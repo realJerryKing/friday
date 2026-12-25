@@ -15,12 +15,13 @@ async function benchmark(pcm:Buffer,channels:number) {
   const controller=new AbortController();
   const fail=()=>{ failed=true; controller.abort(); };
   try {
-    // Match audioMeeting: open sequentially, then feed all decoders on one clock.
-    for (const results of finals) {
-      streams.push(await openLocal((value,_,end)=>{
+    // Wait for all attempts, including late successes during cancellation.
+    await Promise.allSettled(finals.map(async results=>{
+      try { streams.push(await openLocal((value,_,end)=>{
         if (value.trim()) results.push({at:now(),end});
-      },fail,controller.signal));
-    }
+      },fail,controller.signal)); } catch { fail(); }
+    }));
+    if (failed) throw Error('startup');
     playback=now();
     let elapsed=0;
     for (const clip of [pcm,Buffer.alloc(gapMs/frameMs*frameBytes),pcm]) {
