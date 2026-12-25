@@ -3,7 +3,7 @@ import { createInterface } from 'node:readline';
 import { transcripts } from './adapter.ts';
 import { discussion } from './discussion.ts';
 import { answer, minutes } from './runtime.ts';
-import { bundledCli, meetingNumber } from './feishu.ts';
+import { bundledCli, checkFollow, meetingNumber, PlatformError } from './feishu.ts';
 import { attend } from './attend.ts';
 import { trialProbe } from './trial.ts';
 
@@ -32,6 +32,7 @@ async function database() {
 }
 
 const help = `Friday · Node 24+
+  follow --check     仅查询当前用户活跃会议数量，不读取事件或字幕。
   follow --meeting-number <9 digits or Feishu /j/ URL> [--trial]
     本人已入会后只读跟会；/stop 或 Ctrl+C 仅停止读取，不让任何人离会。仅本地、不保存。
   join --meeting-number <9 digits or Feishu /j/ URL> --leave-on-stop [--save] [--cloud] [--trial]
@@ -95,6 +96,15 @@ async function meetingCommand(mode: 'join' | 'follow') {
 
 async function run() {
   if (cmd === '--help' || args.includes('--help')) { console.log(help); return; }
+  if (cmd === 'follow' && args.length === 1 && args[0] === '--check') {
+    try { emit(await checkFollow(bundledCli,signal)); }
+    catch (error) {
+      emit({kind:'follow-check',eventsChecked:false,code:error instanceof PlatformError ? error.code : undefined,
+        reason:signal.aborted ? '已取消预检' : error instanceof PlatformError ? error.message : '无法确认活跃会议列表'});
+      process.exitCode = signal.aborted ? 130 : 1;
+    }
+    return;
+  }
   if (cmd === 'join' || cmd === 'follow') return meetingCommand(cmd);
   const id = args.shift() ?? '';
   if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id) || id.startsWith('--')) throw Error('Invalid id');

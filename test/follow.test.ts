@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { attend } from '../src/attend.ts';
+import { checkFollow, followMeeting } from '../src/feishu.ts';
 import { trialProbe } from '../src/trial.ts';
 
 const target = '012345678', id = '9000000000000000001', sinceMs = 1800000000123;
@@ -8,6 +9,47 @@ const match = {meeting_no:target,meeting_id:id};
 const reply = (data:unknown) => JSON.stringify({ok:true,identity:'user',data});
 const active = reply({meetings:[{meeting_no:'987654321',meeting_id:'9000000000000000002'},match]});
 const page = {meeting:{id,start_time:'1800000000'},events:[],has_more:false};
+
+test('follow check: count rooms only, never select a room, return IDs or request events', async () => {
+  const calls:string[][] = [];
+  for (const [raw,count] of [[active,2],[reply({meetings:null}),0],[reply({meetings:[]}),0]] as const) {
+    const result = await checkFollow(async args=>{calls.push(args);return raw;},new AbortController().signal);
+    assert.deepEqual(result,{kind:'follow-check',activeMeetings:count,eventsChecked:false});
+  }
+  assert.deepEqual(calls,Array(3).fill(['vc','+meeting-list-active','--as','user','--format','json']));
+});
+
+test('follow reads CLI empty pages, RFC3339 clocks and final captions before natural stop', async () => {
+  for (const ending of [{status:'ended'},{end_time:'2027-01-15T08:00:05Z'}]) {
+    const identity = {participant_type:'human',id:'private-user'};
+    const meeting = {id,start_time:new Date(sinceMs-123).toISOString()};
+    const events = [{event_id:'e1',event_type:'transcript_received',payload:{transcript_received_items:[
+      {sentence_id:'s1',start_time_ms:String(sinceMs),text:'本次讨论测试条件'},
+    ]}}];
+    const results = [active,reply({meeting:{status:'unknown'},identity,has_more:false,events:null,page_token:'next'}),
+      reply({meeting:{...meeting,...ending},identity,has_more:false,events})];
+    const calls:string[][] = [], out:Record<string,unknown>[] = [];
+    const ok = await attend({mode:'follow',target,interval:1,sinceMs,signal:new AbortController().signal,
+      question:()=> '测试条件',emit:e=>out.push(e),cli:async args=>{calls.push(args);return results.shift() ?? '';}});
+    assert.equal(ok,true);
+    assert.deepEqual(calls.map(a=>a[1]),['+meeting-list-active','+meeting-events','+meeting-events']);
+    assert.deepEqual(calls[2].slice(-2),['--page-token','next']);
+    assert.equal(out.at(-1)?.outcome,'ended');
+    assert.equal(out.at(-1)?.count,1);
+    assert.deepEqual(out.filter(e=>e.kind==='answer').at(-1)?.evidence,[{segment:'s1',atMs:123,revision:1}]);
+  }
+});
+
+test('follow rejects incomplete empty pages, unexpected actor type and account switches', async () => {
+  const actor = {participant_type:'human',id:'private-a'};
+  for (const bad of [{events:null,has_more:true},{events:undefined},{has_more:undefined},
+    {identity:{participant_type:'bot'}},{identity:{...actor,id:'private-b'}}]) {
+    const results = [active,reply({...page,identity:actor}),reply({...page,...bad})];
+    const source = await followMeeting(async()=>results.shift()!,target,sinceMs,new AbortController().signal);
+    await source.events();
+    await assert.rejects(source.events(),/incomplete|Reader/);
+  }
+});
 
 test('follow: pin the user meeting, exclude history, answer and detach without writes', async () => {
   const calls:string[][] = [], out:Record<string,unknown>[] = [];

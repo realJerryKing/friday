@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { createFeishuMeeting, followMeeting, PlatformError, type Cli } from './feishu.ts';
-import { createCaptions } from './captions.ts';
+import { createCaptions, meetingEnded } from './captions.ts';
 import { discussion, type DiscussionView } from './discussion.ts';
 
 type Options = {
@@ -80,7 +80,7 @@ export async function attend({cli, target, signal, emit, save, question, model, 
         const result = await core.query(q,{signal,model});
         if (!signal.aborted) emit(result);
       }
-      if (Number(page.meeting.end_time) > 0) { needsLeave = false; outcome = 'ended'; break; }
+      if (meetingEnded(page.meeting)) { needsLeave = false; outcome = 'ended'; break; }
       if (!signal.aborted) await delay(interval, undefined, {signal});
     }
   } catch (error) {

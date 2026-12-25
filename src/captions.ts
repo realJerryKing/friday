@@ -12,8 +12,14 @@ function timestamp(value: unknown, scale = 1) {
   return n * scale;
 }
 
-// Join uses a UTC+8 wall clock; events may instead supply Unix seconds.
+// lark-cli normalizes event meeting times to RFC 3339; join may use a UTC+8
+// wall clock. Raw platform timestamps are Unix seconds, not milliseconds.
 function meetingStart(value: unknown) {
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) {
+    const local = value.slice(0,19);
+    if (new Date(timestamp(Date.parse(local+'Z'))).toISOString().slice(0,19) !== local) throw Error('Invalid meeting start');
+    return timestamp(Date.parse(value));
+  }
   if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value)) {
     const iso = value.replace(' ', 'T');
     const ms = timestamp(Date.parse(`${iso}+08:00`));
@@ -21,6 +27,12 @@ function meetingStart(value: unknown) {
     return ms;
   }
   return timestamp(value, 1000);
+}
+
+export function meetingEnded(meeting: MeetingEvents['meeting']) {
+  if (meeting.status === 'ended') return true;
+  const end = meeting.end_time;
+  return end != null && end !== '' && meetingStart(end) > 0;
 }
 
 function captions(raw: unknown, meetingId: string) {

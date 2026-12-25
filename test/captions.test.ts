@@ -31,6 +31,15 @@ test('join wall clock is UTC+8 even on hosts in other time zones', () => {
   assert.equal(at('2026-03-02 00:00:00')[0].atMs,1234);
 });
 
+test('event meeting clock accepts UTC and explicit offsets, not impossible dates or implicit timezones', () => {
+  const input = page(event(1, {...item,start_time_ms:Date.parse('2026-03-01T16:00:01.234Z')}));
+  const at = (start_time:string) => createCaptions()({...input,meeting:{...input.meeting,start_time}})[0].atMs;
+  assert.equal(at('2026-03-01T16:00:00Z'),1234);
+  assert.equal(at('2026-03-02T00:00:00.100+08:00'),1134);
+  assert.throws(()=>at('2026-02-30T12:00:00Z'));
+  assert.throws(()=>at('2026-03-01T16:00:00'));
+});
+
 test('activity JSON and overlapping pages keep the first clock and ignore stale corrections', () => {
   const read = createCaptions();
   const first = event(1, item);

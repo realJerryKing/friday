@@ -11,8 +11,11 @@ Friday 是为人与人协作而设计的 AI Agent，从会议开始。每个人�
 本人进入经同意的测试会议，再从仓库根目录运行：
 
 ```powershell
+node src/live.ts follow --check
 node src/live.ts follow --meeting-number "<9 位会议号>" --trial
 ```
+
+第一条可独立运行：只查询用户当前的活跃会议列表，成功时仅报告数量，不显示标题、号码或参会者，不调用事件接口。`eventsChecked: false` 表示没有验证字幕权限。若返回 `-4`，先在飞书插件连接本人账号；数量为 0 时检查该账号是否已参会。第二条才读取指定会议的事件，须先取得授权。
 
 1. 在飞书插件连接实际参会账号。按[官方用户身份接入指南](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/vc-v1/bot/user-guide/agent-meeting-user-guide)发布应用并授权「获取会议信息」`vc:meeting.meetingevent:read`。飞书 7.68+、lark-cli 1.0.70+。无需机器人入离会权限，但仍需主持人在多人会议中开启「AI 总结」和「安全 → 允许智能体加入会议」。无法开启时不要假定跟会可以替代这两项授权。
 2. Friday 用同一用户身份从活跃会议里唯一匹配会议号，再轮询本场事件。不新增参会者，不请求入会、离会或发言，不自动切换身份。授权缺失先连接账号；`121009` / `120002` 检查本场开关；`121010` / `120003` 检查本人是否仍在会中。

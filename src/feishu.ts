@@ -81,29 +81,51 @@ export function meetingNumber(target: string) {
 
 function eventReader(cli: Cli, identity: Identity, meeting: Meeting, sinceMs?: number) {
   let cursor: string | undefined;
+  let readerId: string | undefined;
   return async (signal?: AbortSignal) => {
+    signal?.throwIfAborted();
     const args = ['vc','+meeting-events','--as',identity,'--meeting-id',meeting.id,'--page-all','--format','json'];
     if (sinceMs !== undefined) args.push('--start', String(Math.floor(sinceMs / 1000)));
     if (cursor) args.push('--page-token', cursor);
-    const result = unpack<MeetingEvents>(await cli(args, signal),identity);
+    const result = unpack<Omit<MeetingEvents,'events'> & {events:unknown[] | null}>(await cli(args, signal),identity);
     signal?.throwIfAborted();
+    const actor = result.identity as {participant_type?:string; id?:string} | undefined;
+    if (actor?.participant_type && actor.participant_type !== (identity === 'user' ? 'human' : 'bot')) throw Error('Reader identity mismatch');
+    if (readerId && actor?.id && actor.id !== readerId) throw Error('Reader changed');
     if (result.meeting?.id && result.meeting.id !== meeting.id) throw new Error('Meeting mismatch');
     if (result.meeting?.meeting_no && meeting.meeting_no && result.meeting.meeting_no !== meeting.meeting_no) throw new Error('Meeting number mismatch');
-    if (result.has_more || !Array.isArray(result.events)) throw new Error('Meeting event fetch was incomplete');
+    // The CLI's Go slice can marshal to null on a silent poll. Never infer an
+    // empty page from a missing key, a partial page or malformed metadata.
+    const events = result.events === null && result.has_more === false ? [] : result.events;
+    if (result.has_more !== false || !Array.isArray(events)) throw new Error('Meeting event fetch was incomplete');
+    if (actor?.id) readerId = actor.id;
     if (result.page_token && typeof result.page_token === 'string') cursor = result.page_token;
-    return {...result, meeting:{...meeting, ...result.meeting, id:meeting.id}};
+    return {...result, events, meeting:{...meeting, ...result.meeting, id:meeting.id}};
   };
+}
+
+async function activeMeetings(cli: Cli, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const raw = await cli(['vc','+meeting-list-active','--as','user','--format','json'],signal);
+  signal.throwIfAborted();
+  const data = unpack<{meetings?:{meeting_no:string;meeting_id:string}[]}>(raw,'user');
+  if (data.meetings === null) return [];
+  if (!Array.isArray(data.meetings)) throw Error('Invalid active meeting list');
+  return data.meetings;
+}
+
+// Discovery is independent of transcript consent. Do not return the list, even
+// when multiple rooms are open. No event access or automatic room selection.
+export async function checkFollow(cli: Cli, signal: AbortSignal) {
+  const meetings = await activeMeetings(cli,signal);
+  return {kind:'follow-check', activeMeetings:meetings.length, eventsChecked:false};
 }
 
 // No join or leave operation is exposed on the companion path. Never reuse a bot ID.
 export async function followMeeting(cli: Cli, target: string, sinceMs: number, signal: AbortSignal) {
   const number = meetingNumber(target);
-  signal.throwIfAborted();
-  const raw = await cli(['vc','+meeting-list-active','--as','user','--format','json'],signal);
-  signal.throwIfAborted();
-  const data = unpack<{meetings?:{meeting_no:string;meeting_id:string}[]}>(raw,'user');
-  if (!Array.isArray(data.meetings)) throw Error('Invalid active meeting list');
-  const matches = data.meetings.filter(m => m.meeting_no === number);
+  const meetings = await activeMeetings(cli,signal);
+  const matches = meetings.filter(m => m.meeting_no === number);
   if (matches.length !== 1) throw new PlatformError(-5,'当前账号未找到唯一匹配的活跃会议，请核对会议号和登录账号');
   const id = matches[0].meeting_id;
   if (typeof id !== 'string' || !/^\d{10,32}$/.test(id)) throw Error('Invalid meeting ID');
