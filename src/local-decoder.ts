@@ -14,7 +14,8 @@ const recognizer=new OnlineRecognizer({
   featConfig:{sampleRate:16000,featureDim:80},
   modelConfig:{tokens:join(dir,'tokens.txt'),provider:'cpu',numThreads:1,
     transducer:{encoder:model('encoder'),decoder:model('decoder'),joiner:model('joiner')}},
-  enableEndpoint:1,rule1MinTrailingSilence:2.4,rule2MinTrailingSilence:0.8,rule3MinUtteranceLength:15,
+  enableEndpoint:1,rule1MinTrailingSilence:2.4,rule3MinUtteranceLength:15,
+  rule2MinTrailingSilence:process.env.FRIDAY_ENDPOINT==='fast' ? 0.64 : 0.8,
 });
 const stream=recognizer.createStream();
 let start=0,end=0;

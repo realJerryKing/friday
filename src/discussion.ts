@@ -2,6 +2,8 @@ import type { Speech } from './adapter.ts';
 import {track} from './tracker.ts';
 import {renderReport} from './report.ts';
 import {cues} from './cues.ts';
+import {rollingMemory} from './rolling.ts';
+import {pulse,pulseLocal} from './runtime.ts';
 import { session } from './meeting.ts';
 import { answer, brief, digest, localQuery, minutes, type CoverageWarning } from './runtime.ts';
 
@@ -31,12 +33,23 @@ export function discussion(title: string) {
   let throughMs = 0, stopped = false;
   const warnings = new Set<CoverageWarning>();
   const snapshot = () => core.snapshot().shared;
+  const memory=rollingMemory();
+  let epoch=0, since=0, paused=false;
+  const context=()=>{
+    const {anchors,recent}=memory.read();
+    return [...anchors,...recent].sort((a,b)=>a.atMs-b.atMs);
+  };
   // Remember only references, never a second copy of corrected speech.
   type Ref = {segment:string;revision:number;atMs:number};
   let refs:Ref[] = [], generation=0;
   const follow = /^(?:\/follow|然后呢|后来呢|接下来呢|后来大家怎么说的)(?:\s+(\d+))?[？?。]*$/u;
   const reset = () => { refs=[]; generation++; };
   const queryLocal = (question:string) => {
+    if (question==='/pulse') {
+      const result=pulseLocal(context());
+      reset(); refs=result.evidence.slice();
+      return {...result,warnings:[...warnings]};
+    }
     const view=snapshot();
     if (question==='/report') return {kind:'report',source:'local',markdown:renderReport(view,[...warnings])};
     if (question==='/cues') return {kind:'cues',source:'local',candidates:cues(view),warnings:[...warnings]};
@@ -66,6 +79,7 @@ export function discussion(title: string) {
       reset();
       throughMs = Math.max(throughMs + (type==='pause'?1:0),atMs);
       core.accept({type,id:type+':'+crypto.randomUUID(),atMs:throughMs});
+      memory.clear(); epoch++; paused=type==='pause'; since=throughMs;
       return throughMs;
     },
     queryLocal,
@@ -73,11 +87,22 @@ export function discussion(title: string) {
       if (speech.type !== 'speech') throw Error('Expected speech');
       if (stopped) throw Error('Discussion closed');
       const row = core.accept(speech);
-      if (row) throughMs = Math.max(throughMs, row.atMs);
+      if (row) {
+        throughMs = Math.max(throughMs, row.atMs);
+        if (!paused && row.atMs>=since) { memory.accept(row); epoch++; }
+      }
       return row;
     },
     snapshot,
     async query(question: string, options: Inference = {}) {
+      if (question==='/pulse') {
+        reset();
+        const version=epoch, turn=generation;
+        const result=await pulse(context(),options);
+        if (version!==epoch || turn!==generation || stopped) return {kind:'pulse',source:'local',reason:'superseded',text:'记录或提问已更新，请重新查询。',evidence:[]};
+        refs=result.evidence.slice();
+        return {...result,warnings:[...warnings]};
+      }
       if (follow.test(question) || /^\/(?:track|report|digest|thread|source|cues|follow)(?:\s|$)/.test(question)) return queryLocal(question);
       reset();
       const turn=generation;
@@ -91,6 +116,7 @@ export function discussion(title: string) {
     async finish(options: Inference = {}) {
       if (stopped) throw Error('Discussion closed');
       stopped = true;
+      memory.clear(); epoch++;
       reset();
       core.accept({type:'stop', id:'stop:'+crypto.randomUUID(), atMs:throughMs});
       const view = snapshot();

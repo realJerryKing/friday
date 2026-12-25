@@ -9,7 +9,8 @@ export async function openLocal(text:(value:string,start:number,end:number)=>voi
   signal.throwIfAborted();
   const child = fork(new URL('./local-decoder.ts',import.meta.url),[dir],{
     execArgv:[],serialization:'advanced',stdio:['ignore','ignore','ignore','ipc'],
-    env:{SystemRoot:process.env.SystemRoot,WINDIR:process.env.WINDIR},
+    env:{SystemRoot:process.env.SystemRoot,WINDIR:process.env.WINDIR,
+      FRIDAY_ENDPOINT:process.env.FRIDAY_ENDPOINT==='fast' ? 'fast' : undefined},
   });
   const ready = Promise.withResolvers<void>();
   const exited = new Promise<void>(resolve=>child.once('close',()=>resolve()));

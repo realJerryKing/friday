@@ -27,7 +27,17 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/sample-zh.ps1
 node scripts/bench-asr.ts
 ```
 
-基准从 `.local/test-zh.pcm` 按 20 ms 送帧，依次测单路、双路。每路输入同一句两次，中间静音两秒，分别检查正常断句和停止时尾句。`startupMs` 从发起并发启动计到全部识别进程就绪；`firstFinalFromPlaybackMs` 包括说话时间；`estimatedFirstFinalAfterSpeechMs` 从最后一个达到电平门限的帧估算，不等于人工标注的尾音延迟。`tailFinalFromStopMs` 是停止送帧到收到尾句的时间，`drainMs` 还包含退出时间。`ok` 仅表示两阶段都有输出，不测字错率。未测试三小时稳定性。
+基准从 `.local/test-zh.pcm` 按 20 ms 送帧，依次测单路、双路。每路输入同一句两次，中间静音两秒，分别检查正常断句和停止时尾句。`ok` 要求每路恰好两条结果，首句和尾句均包含「项目计划」「会议安排」「星期二」（`firstKeywordsOk`、`tailKeywordsOk`），不输出正文，不测字错率。
+
+本地识别默认在已有语音后等待 0.8 秒尾部静音。仅显式设置 `FRIDAY_ENDPOINT=fast` 时缩短为 0.64 秒，其他值沿用默认。较短的停顿也可能切断一句话，建议先用相同样本比较两种设置；基准的 `endpoint` 标明当前模式。PowerShell 可在子进程中临时开启，不影响后续命令：
+
+```powershell
+cmd /c 'set "FRIDAY_ENDPOINT=fast" && node scripts/bench-asr.ts'
+```
+
+`startupMs` 从发起并发启动计到全部识别进程就绪；`firstFinalFromPlaybackMs` 包括说话时间；`estimatedFirstFinalAfterSpeechMs` 从最后一个达到电平门限的帧估算，包含模型分块与处理时间，不等于静音阈值或人工标注的尾音延迟。`tailFinalFromStopMs` 是停止送帧到收到尾句的时间，`drainMs` 还包含退出时间。未测试三小时识别稳定性。
+
+`node scripts/rehearse-local.ts` 将上述合成样本直接送入两路离线识别器，检查关键词、来源、`/pulse`、引用追问、Markdown 草稿和停止后的尾句。只输出结果统计，不访问音频设备。两路样本相同，不能证明真实应用音频隔离。
 
 ## Windows：先用非敏感测试音验证隔离
 

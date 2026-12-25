@@ -4,11 +4,13 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {openLocal} from '../src/local-asr.ts';
 
 const frameBytes=640, frameMs=20, gapMs=2000;
+const endpoint=process.env.FRIDAY_ENDPOINT==='fast' ? 'fast' : 'default';
+const keywords=['项目计划','会议安排','星期二'];
 const now=()=>performance.now();
 
 async function benchmark(pcm:Buffer,channels:number) {
   const streams:Awaited<ReturnType<typeof openLocal>>[]=[];
-  const finals=Array.from({length:channels},()=>[] as {at:number;end:number}[]);
+  const finals=Array.from({length:channels},()=>[] as {at:number;end:number;complete:boolean}[]);
   const activeEnds:number[]=[];
   const started=now();
   let playback=0, stop=0, failed=false;
@@ -18,7 +20,8 @@ async function benchmark(pcm:Buffer,channels:number) {
     // Wait for all attempts, including late successes during cancellation.
     await Promise.allSettled(finals.map(async results=>{
       try { streams.push(await openLocal((value,_,end)=>{
-        if (value.trim()) results.push({at:now(),end});
+        const text=value.replace(/[\s\p{P}]/gu,'');
+        if (text) results.push({at:now(),end,complete:keywords.every(word=>text.includes(word))});
       },fail,controller.signal)); } catch { fail(); }
     }));
     if (failed) throw Error('startup');
@@ -50,14 +53,16 @@ async function benchmark(pcm:Buffer,channels:number) {
     const tail=stop && last && last.at>=stop ? last : null;
     return {
       finals:events.length,
+      firstKeywordsOk:first?.complete ?? false,
+      tailKeywordsOk:tail?.complete ?? false,
       firstFinalFromPlaybackMs:first ? Math.round(first.at-playback) : null,
       tailFinalFromStopMs:tail ? Math.round(tail.at-stop) : null,
       estimatedFirstFinalAfterSpeechMs:activity ? Math.round(first.at-playback-activity) : null,
     };
   });
-  // Both a live endpoint and a stop-time flush must yield nonempty finals on every stream.
-  const ok=!failed && results.every((r,i)=>r.finals>=2 && finals[i][0].at<stop && r.tailFinalFromStopMs!==null);
-  console.log(JSON.stringify({channels,ok,clipMs:pcm.length/32,gapMs,startupMs:playback ? Math.round(playback-started) : null,
+  // Don't mistake an early split in the middle of the sentence for a latency win.
+  const ok=!failed && results.every((r,i)=>r.finals===2 && finals[i][0].at<stop && r.firstKeywordsOk && r.tailKeywordsOk);
+  console.log(JSON.stringify({endpoint,channels,ok,clipMs:pcm.length/32,gapMs,startupMs:playback ? Math.round(playback-started) : null,
     playbackMs:stop ? Math.round(stop-playback) : null,drainMs:stop ? Math.round(finished-stop) : null,results}));
   if (!ok) process.exitCode=1;
 }
