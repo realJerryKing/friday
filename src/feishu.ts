@@ -37,11 +37,12 @@ const joinFailures = new Map<number,string>([
   [121017,'调用用户不在会议中，请核对调用身份'],
   [121018,'机器人不在会议中，请检查等候室与参会列表'],
   [121026,'当前会议不支持 AI 总结，机器人无法加入。请换用支持 AI 总结的多人会议'],
+  [121027,'当前会议的 AI 总结未开启。请主持人实际开启 AI 总结，仅允许智能体加入会议还不够'],
 ]);
 
 // Do not print raw CLI errors: they can contain identifiers, argv or meeting text.
 function failure(raw: string) {
-  const code = Number(raw.match(/\b(12000[124]|1210(?:0[1-9]|1[0-8]|26)|10005|2000[12]|99991672)\b/)?.[1] ?? 0);
+  const code = Number(raw.match(/\b(12000[124]|1210\d\d|10005|2000[12]|99991672)\b/)?.[1] ?? 0);
   const remedy = joinFailures.get(code);
   if (remedy) return new PlatformError(code,remedy);
   if (code === 20001 || raw.includes('meeting_status_MEETING_END')) return new PlatformError(20001, '会议已结束');
