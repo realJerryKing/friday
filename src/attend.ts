@@ -85,7 +85,7 @@ export async function attend({cli, target, signal, emit, save, question, model, 
       if (!signal.aborted) await delay(interval, undefined, {signal});
     }
   } catch (error) {
-    if (error instanceof PlatformError && needsLeave && [20001,120004].includes(error.code)) {
+    if (error instanceof PlatformError && needsLeave && [20001,120004,121018].includes(error.code)) {
       needsLeave = false;
       outcome = error.code === 20001 ? 'ended' : 'not-in-meeting';
     } else if (!signal.aborted || !needsLeave) {

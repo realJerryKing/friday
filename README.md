@@ -36,6 +36,8 @@ node src/live.ts join --meeting-number "<9 位会议号或 https://vc.feishu.cn/
 
 按[飞书智能体入会指南](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/vc-v1/bot/user-guide/agent-meeting-user-guide)发布并安装企业自建应用，启用机器人和 `vc:meeting.bot.join:write`，检查数据范围（会议归属者包含与应用可用范围一致）。飞书 7.68+，lark-cli 1.0.70+。主持人在多人会议中开启「AI 总结」，再到「安全」开启「允许智能体加入会议」，需要时放行。Windows 默认使用当前用户目录下 `.dsh/profiles/desktop/node_modules/@larksuite/cli/bin/lark-cli.exe`，其他安装只通过可信本地配置指定 `FRIDAY_LARK_CLI` 绝对路径。
 
+入会失败时先区分三种情况：`99991672` 检查应用权限和发布范围；`121016` 请主持人检查本场 AI 总结和安全设置；`121026` 表示本场不支持 AI 总结，不能靠重试解决。请换到主持人能实际开启 AI 总结的多人会议，再授权测试。
+
 1. `checking` 仅代表拿到会议 ID。请独立核对参会列表。`events-readable` 表示会议事件可读；首条 `upsert` 才证明已得到字幕。默认每轮结束后等 5 秒再查，网络和平台另有延迟。字幕更新后约每 30 秒显示一次最近摘录。
 2. 在同一个终端输入「刚才提到的发布条件是什么？」或 `/brief`。下一轮拉取后本地检索并附原文依据，不会往会中发消息。只有 `join` 加 `--cloud` 才允许在提问或请求简报时把问题和相关片段发给模型。结果仅基于可见字幕，不处理共享文档、音视频和聊天。
 3. 输入 `/leave` 或按 Ctrl+C。终端输入关闭也会请求停止。正常离会返回 `left`，`end` 包含发言、问题及待办候选和引用；候选不代表共识。异常或缺失字幕时不可视为完整纪要。若 `leave-unconfirmed`、入会响应异常或进程被强杀，主持人需立即核实参会列表，必要时手动移除机器人。

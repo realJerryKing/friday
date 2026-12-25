@@ -17,18 +17,42 @@ export class PlatformError extends Error {
   }
 }
 
+const joinFailures = new Map<number,string>([
+  [121001,'飞书内部错误，请勿连续重试'],
+  [121002,'飞书拒绝了入会参数，请检查会议号格式'],
+  [121003,'检查会议号、会议是否开始、密码、审批及会控设置'],
+  [121004,'当前会议状态不支持入会，请确认会议是否已结束'],
+  [121005,'会议不存在，请检查会议号是否过期'],
+  [121006,'参会人数已达上限'],
+  [121007,'机器人正忙，请先确认机器人是否已在会中'],
+  [121008,'会议已锁定，请联系主持人'],
+  [121009,'需要入会密码，当前原型仅支持无密码测试会议'],
+  [121010,'入会密码错误，请停止重试'],
+  [121011,'密码尝试已达上限，请停止重试'],
+  [121012,'入会请求受限，请停止重试'],
+  [121013,'无权加入此会议，请核对邀请和入会范围'],
+  [121014,'会议尚未开始，请先由主持人开始会议'],
+  [121015,'企业或会议安全策略禁止机器人入会，请联系管理员'],
+  [121016,'请主持人开启 AI 总结及允许智能体加入会议'],
+  [121017,'调用用户不在会议中，请核对调用身份'],
+  [121018,'机器人不在会议中，请检查等候室与参会列表'],
+  [121026,'当前会议不支持 AI 总结，机器人无法加入。请换用支持 AI 总结的多人会议'],
+]);
+
 // Do not print raw CLI errors: they can contain identifiers, argv or meeting text.
 function failure(raw: string) {
-  const code = Number(raw.match(/\b(12000[124]|1210(?:03|16)|10005|2000[12]|99991672)\b/)?.[1] ?? 0);
+  const code = Number(raw.match(/\b(12000[124]|1210(?:0[1-9]|1[0-8]|26)|10005|2000[12]|99991672)\b/)?.[1] ?? 0);
+  const remedy = joinFailures.get(code);
+  if (remedy) return new PlatformError(code,remedy);
   if (code === 20001 || raw.includes('meeting_status_MEETING_END')) return new PlatformError(20001, '会议已结束');
   if (code === 10005 || code === 120004 || /bot is not in (the )?meeting/i.test(raw)) return new PlatformError(120004, '机器人不在会议中，请检查等候室与参会列表');
-  if (code === 120002 || code === 121016) return new PlatformError(code, '请主持人开启 AI 总结及允许智能体加入会议');
-  if (code === 121003) return new PlatformError(code, '检查会议号、会议是否开始、密码、审批及会控设置');
+  if (code === 120002) return new PlatformError(code, '请主持人开启 AI 总结及允许智能体加入会议');
   if (code === 99991672 || /missing_scopes|missing required scope/i.test(raw)) return new PlatformError(99991672, '检查应用权限 vc:meeting.bot.join:write、发布与数据范围');
   if (!code && /\b(ETIMEDOUT|ECONNRESET|EAI_AGAIN|HTTP 50[234]|i\/o timeout)\b/i.test(raw)) {
     return new PlatformError(-2, '读取服务暂时不可用');
   }
-  return new PlatformError(code, 'Feishu CLI request failed; inspect CLI logs locally without sharing tokens or meeting content');
+  const apiCode = raw.match(/"(?:code|api_code|server_code)"\s*:\s*"?([1-9]\d{3,7})\b/)?.[1];
+  return new PlatformError(code || Number(apiCode ?? -3), '飞书请求未确认，请先核对参会列表，不要重复入会');
 }
 
 function unpack<T>(text: string): T {

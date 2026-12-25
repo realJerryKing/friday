@@ -39,6 +39,19 @@ test('application permission and host settings failures have distinct remedies a
   }
 });
 
+test('all documented join errors and unrecognized API codes survive sanitization', async () => {
+  for (const code of [...Array.from({length:18},(_,i)=>121001+i),121026,98765432]) {
+    const cli = async () => JSON.stringify({ok:false,error:{code,message:'private-value'}});
+    await assert.rejects(createFeishuMeeting(cli).join(number), (e:Error & {code?:number})=>{
+      assert.equal(e.code,code);
+      assert.doesNotMatch(e.message,/private-value/);
+      if(code===121014) assert.match(e.message,/尚未开始/);
+      if(code===121026) assert.match(e.message,/不支持 AI 总结/);
+      return true;
+    });
+  }
+});
+
 test('bot identity, opaque cursor, partial pages and retryable leave', async () => {
   const calls:string[][] = [];
   const replies = [ok(joined),ok({...page,page_token:'cursor'}),ok({...page,has_more:true}),ok({...page,meeting:{id:'123'}}),'{"ok":false}',ok({})];
