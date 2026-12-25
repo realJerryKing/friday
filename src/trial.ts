@@ -1,5 +1,19 @@
 type Ref = {segment:string; revision:number; atMs:number};
 
+// Validate references against the independent stream of upserts, including
+// earlier windows outside the five rows used for the short recap.
+function validDigest(value:unknown, ordered:Ref[]) {
+  const digest = value as {count:number; highlights:{count:number; fromMs:number; throughMs:number; evidence:Ref}[]};
+  const n = Math.min(6,ordered.length);
+  if (digest?.count !== ordered.length || !Array.isArray(digest.highlights) || digest.highlights.length !== n) return false;
+  return digest.highlights.every((item,i)=>{
+    const start = Math.floor(i * ordered.length / n), end = Math.floor((i+1) * ordered.length / n);
+    const ref = item?.evidence;
+    return !!ref && item.count === end-start && item.fromMs === ordered[start].atMs && item.throughMs === ordered[end-1].atMs &&
+      ordered.slice(start,end).some(row=>row.segment===ref.segment && row.atMs===ref.atMs && row.revision===ref.revision);
+  });
+}
+
 // The trial only asks a local question, after fresh events have been processed.
 // Don't consume a one-shot timer on an empty page or reuse an answer after a revision.
 export function trialProbe(write: (value: Record<string,unknown>) => void, now = () => performance.now(), mode: 'join' | 'follow' = 'join') {
@@ -58,14 +72,15 @@ export function trialReport(write: (value: Record<string,unknown>) => void, mode
           else checked.add(evidence.segment);
         }
         const summary = event.summary as {evidence?:Ref[]} | undefined;
-        const recent = [...latest.values()].sort((a,b) => a.atMs-b.atMs).slice(-5);
+        const ordered = [...latest.values()].sort((a,b) => a.atMs-b.atMs);
+        const recent = ordered.slice(-5);
         const matches = (refs:Ref[]) => refs.length === recent.length &&
           refs.every((ref,i) => current(ref) && ref.segment === recent[i].segment);
         const summaryRefs = summary?.evidence ?? [];
         const closed = mode === 'follow' ? detached && !left : left && !detached;
         const demoComplete = mode==='follow' && event.source==='external-transcript' && event.demo===true && event.outcome==='demo-complete';
         const passed = readable && closed && latest.size > 0 && validMinutes && checked.size === latest.size &&
-          matches(answer) && matches(summaryRefs) &&
+          matches(answer) && matches(summaryRefs) && validDigest(event.digest,ordered) &&
           (event.outcome === 'stopped' || demoComplete) && event.saved === false;
         write({kind:'trial',readable,...(mode === 'follow' ? {mode,detached} : {left}),captions:latest.size,answerReferences:answer.filter(current).length,
           summaryReferences:summaryRefs.filter(current).length,minuteReferences:checked.size,passed});

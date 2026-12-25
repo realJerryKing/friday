@@ -1,6 +1,6 @@
 import type { Speech } from './adapter.ts';
 import { session } from './meeting.ts';
-import { answer, brief, localQuery, minutes } from './runtime.ts';
+import { answer, brief, digest, localQuery, minutes, type CoverageWarning } from './runtime.ts';
 
 type Inference = NonNullable<Parameters<typeof brief>[1]>;
 export type DiscussionView = ReturnType<ReturnType<typeof session>['snapshot']>['shared'];
@@ -8,7 +8,7 @@ export type Questions = (ask:(question:string)=>void) => () => void;
 
 // Register only on a private local channel. A retained callback cannot query an
 // old session once its listener is removed, even on an upstream failure.
-export function bindQuestions(subscribe:Questions, snapshot:()=>DiscussionView,
+export function bindQuestions(subscribe:Questions, query:(question:string)=>ReturnType<typeof localQuery>,
   signal:AbortSignal, write:(event:Record<string,unknown>)=>void) {
   let active = true;
   const detach = subscribe(line=>{
@@ -16,7 +16,7 @@ export function bindQuestions(subscribe:Questions, snapshot:()=>DiscussionView,
     const question = line.trim();
     if (!question) return;
     if (question.length>500) return write({kind:'warning',reason:'question-limit'});
-    write(localQuery(snapshot(),question));
+    write(query(question));
   });
   return () => { active = false; detach(); };
 }
@@ -26,8 +26,12 @@ export function bindQuestions(subscribe:Questions, snapshot:()=>DiscussionView,
 export function discussion(title: string) {
   const core = session({title, agenda:['自由讨论']});
   let throughMs = 0, stopped = false;
+  const warnings = new Set<CoverageWarning>();
   const snapshot = () => core.snapshot().shared;
+  const queryLocal = (question:string) => localQuery(snapshot(),question,warnings);
   return {
+    warn(reason:CoverageWarning) { warnings.add(reason); },
+    queryLocal,
     accept(speech: Speech) {
       if (speech.type !== 'speech') throw Error('Expected speech');
       if (stopped) throw Error('Discussion closed');
@@ -49,7 +53,7 @@ export function discussion(title: string) {
       core.accept({type:'stop', id:'stop:'+crypto.randomUUID(), atMs:throughMs});
       const view = snapshot();
       const summary = await brief(view,options);
-      return {view, report:{count:view.rows.length, minutes:minutes(view), summary}};
+      return {view, report:{count:view.rows.length, minutes:minutes(view), summary, digest:digest(view,warnings)}};
     },
   };
 }

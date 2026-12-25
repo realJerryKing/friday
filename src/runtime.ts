@@ -54,9 +54,63 @@ function local(rows: Row[], recap: boolean): Grounded {
 
 const recent = (view: View) => view.rows.filter(row => row.topic === view.currentTopic).slice(-5);
 
+function category(text: string) {
+  if (/[?？]|(?:吗|么|呢)[。！!\s]*$/.test(text)) return 'question';
+  if (!/可能|也许|或许|建议|假如|如果|不确定|考虑|打算|不再|不用|无需|取消|不负责|不会|不是我|暂不|不由/.test(text) &&
+      /我来|我会(?!议)|我负责|由.{1,40}负责|待办[：:]|请.{1,80}(?:确认|跟进|提交|完成|整理)/.test(text)) return 'actionCandidate';
+  if (/前提|条件|除非|只有|风险|阻塞|分歧|不同意|暂不|延期|取消|尚未|仍需|需要先/.test(text)) return 'constraintCandidate';
+  return 'statement';
+}
+
+export type CoverageWarning = 'read-retry' | 'platform-warning' | 'missing-original' | 'interrupted' | 'not-in-meeting' | 'invalid-input';
+
+// Sample by number of visible segments, not elapsed time: long silences and
+// bursts of late corrections must not crowd out either end of a discussion.
+export function digest(view: View, warnings: ReadonlySet<CoverageWarning> = new Set()) {
+  const rows = view.rows;
+  const counts = {question:0, actionCandidate:0, constraintCandidate:0, statement:0};
+  const rank = {question:2, actionCandidate:3, constraintCandidate:3, statement:1};
+  const windows = Math.min(rows.length, 6);
+  const highlights = Array.from({length:windows}, (_, i) => {
+    const start = Math.floor(i * rows.length / windows);
+    const end = Math.floor((i + 1) * rows.length / windows);
+    let chosen = rows[start], score = -1;
+    for (let j = start; j < end; j++) {
+      const row = rows[j];
+      const type = category(row.text);
+      counts[type]++;
+      const weight = /^(嗯+|哦+|好的?|对+|收到|谢谢|明白)[。！!\s]*$/.test(row.text.trim()) ? 0 : rank[type];
+      if (weight >= score) { chosen = row; score = weight; }
+    }
+    return {fromMs:rows[start].atMs, throughMs:rows[end-1].atMs, count:end-start,
+      category:category(chosen.text), text:chosen.text, speaker:chosen.speaker, evidence:citation(chosen)};
+  });
+  return {source:'local', scope:'received-captions', count:rows.length, counts, highlights,
+    warnings:[...warnings], throughMs:rows.at(-1)?.atMs ?? 0,
+    notice:'按发言顺序分段摘录，仅含已收到的最新字幕；分类为候选，不代表承诺、共识或完整记录。'};
+}
+
+// Pasting a displayed citation checks its exact revision. Never present a
+// replacement as though it were the original, or look up another meeting.
+function sourceContext(view: View, input: string) {
+  const ref = /^〔(.+) v([1-9]\d*)〕$/u.exec(input);
+  const id = ref ? ref[1] : input;
+  const index = view.rows.findIndex(row => row.segment === id);
+  if (index < 0) return {kind:'source-context', source:'local', reason:'no-evidence', evidence:[], text:'当前记录中没有这个片段。'};
+  const focus = view.rows[index];
+  const rows = view.rows.slice(Math.max(0,index-1),index+2).filter(row => row.topic === focus.topic &&
+    !view.gaps.some(gap => gap.start > Math.min(row.atMs,focus.atMs) && gap.start <= Math.max(row.atMs,focus.atMs)));
+  const replaced = !!ref && String(focus.revision) !== ref[2];
+  return {kind:'source-context', ...local(rows,false), focus:citation(focus),
+    reason:replaced ? 'revision-mismatch' : 'current',
+    notice:replaced ? '所引版本与当前版本不符，以下仅显示最新原文及相邻发言。' : '当前版本及相邻发言。'};
+}
+
 // Local-only queries finish on the same turn as the snapshot. Neither a pending
 // network read nor a later correction can reorder the answer after a newer row.
-export function localQuery(view: View, question: string) {
+export function localQuery(view: View, question: string, warnings?: ReadonlySet<CoverageWarning>) {
+  if (question === '/digest') return {kind:'digest', ...digest(view,warnings)};
+  if (/^\/source(?:\s|$)/.test(question)) return sourceContext(view,question.slice(7).trim());
   const recap = question === '/brief';
   return {kind:recap ? 'brief' : 'answer', ...local(recap ? recent(view) : retrieve(view,question),recap),
     throughMs:view.rows.at(-1)?.atMs ?? 0};
@@ -76,11 +130,8 @@ export function minutes(view: View) {
     sections: view.agenda.map((title, index) => {
       const discussion = view.rows.filter(row => row.topic === index + 1)
         .map(row => ({ text: row.text, speaker: row.speaker, evidence: citation(row) }));
-      const isQuestion = ({ text }: { text: string }) => /[?？]|(?:吗|么|呢)[。！!\s]*$/.test(text);
-      const openQuestions = discussion.filter(isQuestion);
-      const actionCandidates = discussion.filter(entry => !isQuestion(entry) &&
-        !/可能|也许|或许|建议|假如|如果|不确定|考虑|打算|不再|不用|无需|取消|不负责/.test(entry.text) &&
-        /我来|我会|我负责|由.+负责|待办[：:]|请.+(?:确认|跟进|提交|完成|整理)/.test(entry.text));
+      const openQuestions = discussion.filter(entry => category(entry.text) === 'question');
+      const actionCandidates = discussion.filter(entry => category(entry.text) === 'actionCandidate');
       return {
         title, discussion, agreements: [] as string[], openQuestions, actionCandidates,
         notice: '仅整理原始发言；疑问和待办为候选，不代表未解决事项、承诺或共识。',

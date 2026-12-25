@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { trialProbe, trialReport } from '../src/trial.ts';
 import { attend } from '../src/attend.ts';
 
+const digestOf = (refs:{segment:string;revision:number;atMs:number}[]) => ({count:refs.length,
+  highlights:refs.map(evidence=>({fromMs:evidence.atMs,throughMs:evidence.atMs,count:1,evidence,text:'private-digest'}))});
+
 test('trial reports only counters; empty or stale minutes cannot pass', () => {
   const out:unknown[] = [];
   const report = trialReport(e => out.push(e));
@@ -15,7 +18,7 @@ test('trial reports only counters; empty or stale minutes cannot pass', () => {
   assert.equal(report(end),false);
   report({kind:'answer',text:'private-answer',evidence:[ref]});
   assert.equal(report(end),false);
-  const complete = {...end,summary:{text:'private-summary', evidence:[ref]}};
+  const complete = {...end,summary:{text:'private-summary', evidence:[ref]},digest:digestOf([ref])};
   assert.equal(report(complete),true);
   assert.equal(report({...complete,minutes:{sections:[{discussion:[{evidence:ref},{evidence:ref}]}]}}),false);
   report({kind:'answer',evidence:[ref,{...ref,revision:0}]});
@@ -35,16 +38,20 @@ test('trial checks both recaps against the five most recent final versions, not 
   const evidence = refs.slice(-5);
   report({kind:'answer',evidence});
   report({kind:'state',state:'left'});
-  const end = {kind:'end',saved:false,outcome:'stopped',summary:{evidence},
+  const end = {kind:'end',saved:false,outcome:'stopped',summary:{evidence},digest:digestOf(refs),
     minutes:{sections:[{discussion:refs.map(evidence=>({evidence}))}]}};
   assert.equal(report(end),true);
+  for (const digest of [undefined,digestOf(evidence),digestOf(refs.toReversed()),
+    digestOf(refs.with(0,{...refs[0],revision:2})),digestOf(refs.with(0,refs[1]))]) {
+    assert.equal(report({...end,digest}),false);
+  }
   for (const invalid of [refs.slice(0,5),evidence.toReversed(),[...evidence.slice(0,4),{...refs[5],atMs:51}]]) {
     assert.equal(report({...end,summary:{evidence:invalid}}),false);
   }
   const corrected = {...refs[5],revision:2};
   report({kind:'upsert',row:corrected});
   const updated = refs.with(5,corrected);
-  const fixedEnd = {...end,summary:{evidence:updated.slice(-5)},
+  const fixedEnd = {...end,summary:{evidence:updated.slice(-5)},digest:digestOf(updated),
     minutes:{sections:[{discussion:updated.map(evidence=>({evidence}))}]}};
   assert.equal(report(fixedEnd),false);
   report({kind:'answer',evidence:updated.slice(-5)});

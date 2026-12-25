@@ -37,11 +37,13 @@ async function database() {
 const help = `Friday · Node 24+
   companion <zoom|tencent> [--demo] [--trial | --watch <question> | --interactive]
     --demo 只使用随附模拟数据。实时模式经标准输入读取已授权的外部字幕，Ctrl+C 停止本地读取。
-    --interactive 标准输入仅用于提问、/brief 和 /stop；真实字幕须由本地启动器通过独立管道 fd 3 提供。
+    --interactive 标准输入仅用于本地提问和控制；真实字幕须由本地启动器通过独立管道 fd 3 提供。
     环境变量 FRIDAY_MEETING_ID；Zoom 另需 FRIDAY_STREAM_ID。仅本地，不入会、不保存。
   follow --check     仅查询当前用户活跃会议数量，不读取事件或字幕。
   follow --meeting-number <9 digits or Feishu /j/ URL> [--trial]
-    本人已入会后只读跟会；可随时提问或输入 /brief。/stop 或 Ctrl+C 仅停止读取，不让任何人离会。仅本地、不保存。
+    本人已入会后只读跟会；不让任何人离会。仅本地、不保存。
+  follow 和 companion --interactive 可随时提问，/brief 看最近发言，/digest 看全程摘录，
+    /source <片段ID或〔ID v版本〕> 查上下文；/stop 或 Ctrl+C 仅停止本地读取。
   join --meeting-number <9 digits or Feishu /j/ URL> --leave-on-stop [--save] [--cloud] [--trial]
     --trial: 90 秒无人值守测试，第 60 秒后请求最近讨论摘录，到期停止并离会。
     会中在本终端输入问题或 /brief；/leave 或 Ctrl+C 停止采集并让机器人离会。
@@ -218,7 +220,7 @@ async function run() {
     if (!accepted) continue;
     received = true;
     emit({kind:'upsert', row:accepted});
-    if (question) emit(await meeting.query(question));
+    if (question) emit(meeting.queryLocal(question));
   }
   signal.throwIfAborted();
   if (!received) throw Error('Empty stream');

@@ -39,6 +39,21 @@ await pipeline(authorizedLines, child.stdio[3]);
 
 进程内 `followZoom` 和 `companion` 可传 `questions: ask => { controls.on('question', ask); return () => controls.off('question', ask); }`。`controls` 必须来自本机私有输入，不可接到会议聊天或字幕事件。宿主通过 `AbortController` 停止，不把 `/stop` 传给 `ask`。离线验证：`node --test test/interactive.test.ts test/zoom-receiver.test.ts`。
 
+### 全程摘录和引用回查
+
+适用于飞书普通 `follow` 和 `companion --interactive`。不向会议发送消息，不增加平台读取次数。
+
+| 输入 | 返回 |
+| --- | --- |
+| `/brief` | 最近五条以内的原文，适合临时走神后追赶进度。 |
+| `/digest` | 本次跟会已收录的发言总数、分类计数、最多六条分段摘录和读取风险。也可用 `--watch /digest` 跟踪外部字幕。 |
+| `/source z1` | 在当前会话精确定位片段 ID，返回 `focus` 和它前后各至多一条相邻发言，不跨议题或已知暂停区间。 |
+| `/source 〔z1 v1〕` | 同时核对版本。若版本不符，`reason: revision-mismatch`，仅展示最新版；查不到则 `no-evidence`，不会退回关键词搜索。 |
+
+`end.summary` 仍是最近摘录，`end.digest` 是全程摘录，`end.minutes` 保留所有已收录片段的最新版本。全程摘录按发言时间排序、按条数分为至多六段，每段优先选条件或待办候选，其次是疑问、普通发言和简短应答，同级取较晚的一条。每条 `highlights` 都附 `evidence`，可据此核对纪要。片段的 `fromMs` 和 `throughMs` 是该段首尾发言的起点，不是音频持续时间。分类基于中文规则，可能误判，不能代替人工确认。
+
+`digest.warnings` 保留读取重试（`read-retry`）、平台警告（`platform-warning`）、缺少原句（`missing-original`）或异常结束原因（`interrupted`、`not-in-meeting`、`invalid-input`）。即使重连成功也保留风险提示；没有警告也不保证覆盖整场会议。`--trial` 不输出这些原文，验收会额外核对每段引用是否位于对应时间段并使用最新版本。
+
 ### 腾讯会议的验证边界
 
 腾讯会议下一步：用可控制的测试账号新建获授权会议，在接收端完成官方回调校验、验签、解密、会议白名单和有序投递，之后才把已验证事件交给 `tencentCaptions`。目前仅处理按顺序到达的 `meeting.asr-push`，按 trace 去重、按句子 ID 更新，不保证不同 trace 的乱序更正。运行 `node --test test/tencent.test.ts` 可离线复现。不要将解码函数直接暴露到公网。

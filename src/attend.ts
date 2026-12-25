@@ -36,7 +36,7 @@ export async function attend({cli, target, signal, emit, save, question, questio
   signal.throwIfAborted();
   emit({kind:'state', state:bot ? 'joining' : 'discovering'});
   try {
-    if (questions) detach = bindQuestions(questions,core.snapshot,signal,emit);
+    if (questions) detach = bindQuestions(questions,core.queryLocal,signal,emit);
     signal.throwIfAborted();
     const source = bot ? {id:(await bot.join(target)).id, events:bot.events} : await followMeeting(cli,target,sinceMs!,signal);
     needsLeave = !!bot;
@@ -50,6 +50,7 @@ export async function attend({cli, target, signal, emit, save, question, questio
         // Retry only a read with a known transient failure. Never replay a visible action.
         if (signal.aborted || !(error instanceof PlatformError) || error.code !== -2 || failures >= 2) throw error;
         const wait = interval * (2 ** failures++);
+        core.warn('read-retry');
         emit({kind:'state', state:'reconnecting', attempt:failures, retryMs:wait});
         await delay(wait, undefined, {signal});
         continue;
@@ -63,7 +64,10 @@ export async function attend({cli, target, signal, emit, save, question, questio
         verified = true;
         emit({kind:'state', state:'events-readable', id:key});
       }
-      if (page.warnings?.length) emit({kind:'warning', reason:'platform-warning', count:page.warnings.length});
+      if (page.warnings?.length) {
+        core.warn('platform-warning');
+        emit({kind:'warning', reason:'platform-warning', count:page.warnings.length});
+      }
       let updated = false;
       for (const speech of captions(page)) {
         if (signal.aborted) break;
@@ -110,6 +114,7 @@ export async function attend({cli, target, signal, emit, save, question, questio
     if (!bot) emit({kind:'state', state:'follow-stopped'});
   }
   if (verified) {
+    if (outcome==='interrupted' || outcome==='not-in-meeting') core.warn(outcome);
     const {view, report} = await core.finish();
     let saved = false;
     if (save && view.rows.length) {

@@ -41,7 +41,7 @@ export async function companion(options:Options) {
   write({kind:'source',provider,demo,trial,source:'external-transcript',saved:false});
   try {
     signal.throwIfAborted();
-    if (options.questions) detach = bindQuestions(options.questions,core.snapshot,signal,write);
+    if (options.questions) detach = bindQuestions(options.questions,core.queryLocal,signal,write);
     for await (const line of input) {
       if (signal.aborted) break;
       if (!line.trim()) continue;
@@ -53,7 +53,10 @@ export async function companion(options:Options) {
         readable = true;
         emit({kind:'state',state:'events-readable'});
       }
-      if (value?.recovered) write({kind:'warning',reason:'missing-original',count:++recovered});
+      if (value?.recovered) {
+        core.warn('missing-original');
+        write({kind:'warning',reason:'missing-original',count:++recovered});
+      }
       let changed = false;
       for (const speech of rows) {
         if (signal.aborted) break;
@@ -63,8 +66,7 @@ export async function companion(options:Options) {
         emit({kind:'upsert',row});
       }
       if (changed && question && !signal.aborted) {
-        const result = await core.query(question);
-        if (!signal.aborted) emit(result);
+        emit(core.queryLocal(question));
       }
     }
     if (demo) outcome = 'demo-complete';
@@ -77,7 +79,10 @@ export async function companion(options:Options) {
     emit({kind:'state',state:'follow-stopped'});
   }
   if (signal.aborted) outcome = 'stopped';
-  if (outcome==='interrupted' || outcome==='invalid-input') write({kind:'error',reason:outcome});
+  if (outcome==='interrupted' || outcome==='invalid-input') {
+    core.warn(outcome);
+    write({kind:'error',reason:outcome});
+  }
   const {report} = await core.finish();
   const complete = outcome==='stopped' || outcome==='demo-complete';
   const passed = emit({kind:'end',source:'external-transcript',provider,demo,saved:false,outcome,...report});
