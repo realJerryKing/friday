@@ -31,6 +31,29 @@
 
 真实测试需要 `meeting:read:meeting_transcript` 和两个生命周期事件 `meeting.rtms_started`、`meeting.rtms_stopped`，不请求音视频。先在受控的 HTTPS 端点完成验证、验签与去重，核对已授权会议和流，再交给 `zoomCaptions` 处理已解密的有序回调。不要直接使用示例中的正文日志或默认落盘行为。收到停止通知、撤回授权或流失效时，关闭上游连接，调用解码器的 `close()` 并清理讨论状态。当前没有部署这些网络组件。
 
+#### 直接订阅 RTMSManager
+
+已有受信任的 Node.js 接收端时，可直接调用 [followZoom](../src/zoom-receiver.ts)。接口对照 [Zoom 的 RTMSManager 实现](https://github.com/zoom/rtms-samples/blob/f12bc0bbb0d43e7e06de250348ff062e681fc1f9/library/javascript/rtmsManager/RTMSManager.js)，不是所有名为 RTMS 的 SDK 都有这个接口。用初始化后的 `RTMSManager.instance`，不是只有静态 `on()` 的类。以下代码在接收端内部运行，假设已完成准入校验、仅开启字幕并关闭所有上游正文日志：
+
+```ts
+import { followZoom } from './src/zoom-receiver.ts';
+
+// approved 来自本次获准的会议和已验签、去重、核对归属的启动事件。
+const controller = new AbortController();
+const done = followZoom(RTMSManager.instance, {
+  meetingId: approved.meeting_uuid, streamId: approved.rtms_stream_id,
+  signal: controller.signal, trial: true,
+  write: event => console.log(JSON.stringify(event)), // 仅限 trial 的状态和计数
+});
+// 先绑定，再由宿主启动流、继续转交已验证的生命周期事件。不要阻塞 webhook 应答。
+// 本地停止或撤回授权：controller.abort()，并由宿主停止上游。
+```
+
+宿主应处理 `done` 的结果和异常。`trial: true` 最长读 90 秒；普通模式改为 `trial: false`，可同时指定 `watch`，务必将 `write` 换为私有显示端。`followZoom` 不发平台命令，不修改其他订阅，退出时只移除自己的监听器。离线契约测试：`node --test test/zoom-receiver.test.ts`，不等同于实际网络联调。
+
+- 同一会议和流的 `meeting.rtms_stopped` 到达后处理完已排队字幕；本地取消则立刻丢弃排队内容。成功返回不保证拿到了整场字幕。
+- 其他流的字幕忽略。同流却换会议、回调超限或格式错误时停止。队列上限 64 条，每条 64 KiB；超载、`meeting.rtms_interrupted`、管理器报错或先收到连接终态按中断处理，不静默丢句后报成功。宿主需监测未发出事件的网络故障并及时断开。
+
 ## 上线检查表
 
 - **跟会不等于隐蔽记录。** 先确认处理主体、合法依据和平台条款；研讨会试点采用全员知情同意，迟到者同样告知。明确 AI 用途、数据去向、可见范围、保存期限和撤回方式；拒绝时停用。涉及技术秘密须另核对保密约定和分发范围。参见[民法典隐私权解读](http://www.npc.gov.cn/c2/c30834/202012/t20201216_309218.html)、[个人信息保护法](https://www.spp.gov.cn/spp/fl/202108/t20210820_527244.shtml)第 6、13–19、28–30、47 条。

@@ -8,6 +8,8 @@ type Options = Scope & {
   sinceMs:number;
   input:AsyncIterable<string>;
   signal:AbortSignal;
+  // Only an in-process receiver can attest to an orderly upstream stop.
+  confirmedStop?:()=>boolean;
   demo:boolean;
   trial:boolean;
   watch?:string;
@@ -32,8 +34,7 @@ export async function companion(options:Options) {
   };
   const question = trial ? '刚刚讨论了什么？' : watch;
   let readable = false, recovered = 0;
-  // Only bundled demo fixtures have a known finite length. Loss of a live
-  // pipe must never certify a successful stop or a complete transcript.
+  // Bare EOF on a live pipe never certifies a successful stop.
   let outcome = 'interrupted';
   write({kind:'source',provider,demo,trial,source:'external-transcript',saved:false});
   try {
@@ -64,6 +65,7 @@ export async function companion(options:Options) {
       }
     }
     if (demo) outcome = 'demo-complete';
+    else if (options.confirmedStop?.()) outcome = 'stopped';
   } catch {
     if (!signal.aborted) outcome = 'invalid-input';
   } finally {
