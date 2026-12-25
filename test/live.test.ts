@@ -45,3 +45,31 @@ test('help and invalid combinations do not start a bot or implicitly join on ask
     assert.equal(result.stdout,'');
   }
 });
+
+test('watch answers from changing local evidence and produces minutes without implying attendance', () => {
+  const feed = readFileSync('examples/feed.ndjson','utf8');
+  const run = (...flags:string[]) => spawnSync(process.execPath,['src/live.ts','listen','demo',...flags],{
+    input:feed + feed, encoding:'utf8', timeout:5000, env:{...process.env,FRIDAY_LARK_CLI:process.execPath},
+  });
+  const result = run('--watch','项目');
+  assert.equal(result.status,0,result.stderr);
+  const events = result.stdout.trim().split('\n').map(line=>JSON.parse(line));
+  assert.deepEqual(events.map(e=>e.kind),['upsert','answer','upsert','answer','upsert','answer','end']);
+  assert.equal(events[1].reason,'no-evidence');
+  assert.deepEqual(events[3].evidence,[{segment:'S2',revision:1,atMs:5200}]);
+  assert.equal(events[5].throughMs,5200);
+  assert.equal(events[5].source,'local');
+  assert.equal(events[5].evidence.length,2);
+  assert.match(events[5].text,/不只看学历/);
+  const end = events.at(-1);
+  assert.equal(end.source,'transcript-stream');
+  assert.equal(end.saved,false);
+  assert.equal(end.minutes.sections[0].openQuestions.length,1);
+  assert.deepEqual(end.minutes.sections[0].discussion.map((item:any)=>item.evidence),end.summary.evidence);
+  assert.equal(end.summary.evidence[0].revision,2);
+  for (const flags of [['--watch'],['--watch','--save'],['--watch','项目','--cloud'],['--watch','项目','--watch','项目']]) {
+    const bad = run(...flags);
+    assert.equal(bad.status,1);
+    assert.equal(bad.stdout,'');
+  }
+});

@@ -7,7 +7,6 @@ const exec = promisify(execFile);
 export type Cli = (args: string[], signal?: AbortSignal) => Promise<string>;
 export type Meeting = { id: string; meeting_no?: string; topic?: string; [key: string]: unknown };
 export type MeetingEvents = { meeting: Meeting; identity: unknown; events: unknown[]; has_more: boolean; page_token?: string; warnings?: unknown[] };
-export type LiveSpeech = { id: string; type: 'speech'; segment: string; revision: number; atMs: number; speaker: string; text: string };
 
 export class PlatformError extends Error {
   code: number;

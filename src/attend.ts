@@ -1,16 +1,14 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { createFeishuMeeting, PlatformError, type Cli } from './feishu.ts';
 import { createCaptions } from './captions.ts';
-import { session } from './meeting.ts';
-import { answer, brief, minutes } from './runtime.ts';
+import { discussion, type DiscussionView } from './discussion.ts';
 
-type View = ReturnType<ReturnType<typeof session>['snapshot']>['shared'];
 type Options = {
   cli: Cli;
   target: string;
   signal: AbortSignal;
   emit: (event: Record<string,unknown>) => void;
-  save?: (id: string, view: View) => void;
+  save?: (id: string, view: DiscussionView) => void;
   question?: () => string | undefined;
   model?: (prompt:string, limit:number, signal:AbortSignal) => Promise<string>;
   interval?: number;
@@ -23,8 +21,8 @@ export async function attend({cli, target, signal, emit, save, question, model, 
   if (sinceMs !== undefined && (!Number.isSafeInteger(sinceMs) || sinceMs < 0)) throw Error('Invalid start time');
   const bot = createFeishuMeeting(cli, sinceMs);
   const captions = createCaptions(sinceMs);
-  const core = session({title:'Friday', agenda:['自由讨论']});
-  let last = 0, changed = false, lastBrief = -Infinity, verified = false;
+  const core = discussion('Friday');
+  let changed = false, lastBrief = -Infinity, verified = false;
   let outcome = 'stopped', needsLeave = false, leaveFailed = false;
   let key = '';
   let failures = 0;
@@ -63,23 +61,20 @@ export async function attend({cli, target, signal, emit, save, question, model, 
         const row = core.accept(speech);
         if (!row) continue;
         changed = updated = true;
-        last = Math.max(last, row.atMs);
         emit({kind:'upsert', row});
       }
       if (updated || (changed && performance.now() - lastBrief >= 30000)) {
-        const view = core.snapshot().shared;
-        if (updated) save?.(key, view);
+        if (updated) save?.(key, core.snapshot());
         if (performance.now() - lastBrief >= 30000) {
           lastBrief = performance.now();
-          emit({kind:'recent', ...await brief(view), throughMs:last});
+          emit({...await core.query('/brief'), kind:'recent'});
           changed = false;
         }
       }
       const q = question?.();
       if (q && !signal.aborted) {
-        const view = core.snapshot().shared;
-        const result = q === '/brief' ? await brief(view,{signal,model}) : await answer(view,q,{signal,model});
-        if (!signal.aborted) emit({kind:q === '/brief' ? 'brief' : 'answer', ...result, throughMs:last});
+        const result = await core.query(q,{signal,model});
+        if (!signal.aborted) emit(result);
       }
       if (Number(page.meeting.end_time) > 0) { needsLeave = false; outcome = 'ended'; break; }
       if (!signal.aborted) await delay(interval, undefined, {signal});
@@ -100,13 +95,12 @@ export async function attend({cli, target, signal, emit, save, question, model, 
     }
   }
   if (verified) {
-    core.accept({type:'stop', id:'stop:'+crypto.randomUUID(), atMs:last});
-    const view = core.snapshot().shared;
+    const {view, report} = await core.finish();
     let saved = false;
     if (save && view.rows.length) {
       try { save(key, view); saved = true; } catch { outcome = 'storage-error'; }
     }
-    emit({kind:'end', id:key, outcome, count:view.rows.length, saved, minutes:minutes(view), summary:await brief(view)});
+    emit({kind:'end', id:key, outcome, saved, ...report});
   } else emit({kind:'end', outcome, count:0});
   return verified && !leaveFailed && (outcome === 'stopped' || outcome === 'ended');
 }

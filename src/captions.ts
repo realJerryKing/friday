@@ -1,4 +1,5 @@
-import type { LiveSpeech, MeetingEvents } from './feishu.ts';
+import type { MeetingEvents } from './feishu.ts';
+import type { Speech as LiveSpeech } from './adapter.ts';
 
 const object = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);

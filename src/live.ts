@@ -1,8 +1,8 @@
 import { mkdirSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { transcripts } from './adapter.ts';
-import { session } from './meeting.ts';
-import { answer, brief, minutes } from './runtime.ts';
+import { discussion } from './discussion.ts';
+import { answer, minutes } from './runtime.ts';
 import { bundledCli, meetingNumber } from './feishu.ts';
 import { attend } from './attend.ts';
 import { trialProbe } from './trial.ts';
@@ -37,7 +37,9 @@ const help = `Friday · Node 24+
     会中在本终端输入问题或 /brief；/leave 或 Ctrl+C 停止采集并让机器人离会。
     默认不落库，不外发给模型。--cloud 授权将提问与相关片段发往 OpenAI。
   ask <saved-id> <question> [--cloud]    minutes <saved-id>
-  listen <id> [--save] [--cloud]        search <id> <term>    forget <id>`;
+  listen <id> [--save] [--cloud | --watch <question>]
+    --watch: 每次字幕更新后本地回答同一个问题；不入会，不调用模型。
+  search <id> <term>    forget <id>`;
 const [cmd, ...args] = process.argv.slice(2);
 const emit = (value: unknown) => console.log(JSON.stringify(value));
 const controller = new AbortController();
@@ -109,30 +111,36 @@ async function run() {
     } finally { db.close(); }
     return;
   }
-  if (cmd !== 'listen' || args.some(x => !['--save','--cloud'].includes(x))) throw Error('Usage');
-  const meeting = session({title:id, agenda:['自由讨论']});
-  let end = 0;
+  if (cmd !== 'listen') throw Error('Usage');
+  const watch = args.indexOf('--watch');
+  const question = watch < 0 ? undefined : args[watch+1]?.trim();
+  if (watch >= 0) {
+    if (!question || question.startsWith('--') || question.length > 500 || args.includes('--cloud')) throw Error('Usage');
+    args.splice(watch,2);
+  }
+  if (args.some(x => !['--save','--cloud'].includes(x)) || new Set(args).size !== args.length) throw Error('Usage');
+  const meeting = discussion(id);
+  let received = false;
   for await (const event of transcripts(lines(process.stdin))) {
     signal.throwIfAborted();
     const accepted = meeting.accept(event);
     if (!accepted) continue;
-    end = Math.max(end, accepted.atMs);
+    received = true;
     emit({kind:'upsert', row:accepted});
+    if (question) emit(await meeting.query(question));
   }
   signal.throwIfAborted();
-  meeting.accept({id:'stop:'+crypto.randomUUID(),type:'stop',atMs:end});
-  const { shared } = meeting.snapshot();
-  if (!shared.rows.length) throw Error('Empty stream');
-  const summary = await brief(shared, {model:args.includes('--cloud') ? cloud : undefined, signal});
+  if (!received) throw Error('Empty stream');
+  const {view, report} = await meeting.finish({model:args.includes('--cloud') ? cloud : undefined, signal});
   signal.throwIfAborted();
   if (args.includes('--save')) {
     const db = await database();
     try {
       signal.throwIfAborted();
-      db.save(id, shared);
+      db.save(id, view);
     } finally { db.close(); }
   }
-  emit({kind:'end', count:shared.rows.length, saved:args.includes('--save'), summary});
+  emit({kind:'end', source:'transcript-stream', saved:args.includes('--save'), ...report});
 }
 
 process.on('SIGINT', stop);

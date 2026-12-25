@@ -13,6 +13,7 @@ Friday 是为人与人协作而设计的 AI Agent，从会议开始。每个人�
 ```powershell
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
 Get-Content -Encoding utf8 examples/feed.ndjson | node src/live.ts listen demo
+Get-Content -Encoding utf8 examples/feed.ndjson | node src/live.ts listen demo --watch "项目"
 Get-Content -Encoding utf8 examples/feed.ndjson | node src/live.ts listen demo --save
 node src/live.ts search demo 项目
 node src/live.ts forget demo
@@ -20,7 +21,8 @@ node src/live.ts forget demo
 
 将示例管道左侧换成获准使用的转写程序即可。每行一个 UTF-8 `speech` JSON（最多 64 KiB），格式见[示例](examples/feed.ndjson)。只接受发言，不接受切题、停止等控制消息。当前流只有一个自由讨论议题。每次 `upsert` 都包含原文，按 `row.segment` 替换旧版本；不要将标准输出写进公共日志。会议 ID 使用 1–64 个英文字母、数字、下划线或连字符。
 
-- EOF 视为结束，输出 `end` 和最近五条发言摘录。上游意外关闭但数据完整时无法与正常结束区分。输入错误或 Ctrl+C 不提交快照；已输出或发往云端的数据无法撤回。长会需注意内存中的事件 ID 和片段会持续增长。
+- `--watch` 可指定一个非敏感问题（最多 500 字符，命令行可能被系统记录）。每当字幕新增或更正时重新检索并输出本地答案，重复投递不重复回答。只看最新一条答案；`--watch /brief` 则跟踪最近五条发言。不能与 `--cloud` 合用。示例中第一句无依据，第二句命中「项目」，第一句被更正后应有两条依据。
+- EOF 视为结束，输出 `end`、最近五条发言摘录和带引用的结构化纪要。`source: transcript-stream` 表示仅处理外部字幕，**不代表 Friday 已独立入会**。上游意外关闭但数据完整时无法与正常结束区分。输入错误或 Ctrl+C 不提交快照；已输出或发往云端的数据无法撤回。长会需注意内存中的事件 ID 和片段会持续增长。
 - `--save` 在结束时以相同 ID 整份覆盖 `.friday/meetings.db` 中的共享记录。数据库未加密；`forget` 为逻辑删除，不清理系统备份。不同场次请用不同 ID。
 - 仅在获准外发时使用 `--cloud`。先运行 `npm ci --ignore-scripts` 并在环境中配置 `OPENAI_API_KEY`。结束时通过 Pi 向 OpenAI `gpt-4.1-mini` 提交至多五条发言的片段 ID、版本和正文，结果仅供审核，不执行工具。预算 2048（输入按 UTF-8 字节保守估算，输出最多 256 tokens，非计费硬上限）。预算不足、依赖或密钥缺失、请求失败或超过 8 秒时返回本地摘录。完整测试也需要安装 Pi。
 

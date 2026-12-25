@@ -1,6 +1,6 @@
 import { parseEvent } from './meeting.ts';
 
-type Speech = Extract<ReturnType<typeof parseEvent>, { type: 'speech' }>;
+export type Speech = Extract<ReturnType<typeof parseEvent>, { type: 'speech' }>;
 
 // Friday speech NDJSON only. The upstream transcriber must normalize vendor
 // payloads. Keep arrival order and leave revision reconciliation to replay.
