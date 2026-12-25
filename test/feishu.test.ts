@@ -23,6 +23,22 @@ test('only explicit Feishu links or nine digits; meeting ID must stay a long str
   }
 });
 
+test('application permission and host settings failures have distinct remedies and no retry', async () => {
+  for (const code of [99991672,121016]) {
+    const out:Record<string,unknown>[] = [];
+    const calls:string[] = [];
+    const ok = await attend({target:number,signal:new AbortController().signal,emit:e=>out.push(e),cli:async args=>{
+      calls.push(args[1]);
+      return JSON.stringify({ok:false,error:{code,message:'private-data'}});
+    }});
+    assert.equal(ok,false);
+    assert.deepEqual(calls,['+meeting-join']);
+    assert.equal(out[1].code,code);
+    assert.match(String(out[1].reason),code===99991672 ? /vc:meeting.bot.join:write/ : /AI 总结/);
+    assert.doesNotMatch(JSON.stringify(out),/private-data/);
+  }
+});
+
 test('bot identity, opaque cursor, partial pages and retryable leave', async () => {
   const calls:string[][] = [];
   const replies = [ok(joined),ok({...page,page_token:'cursor'}),ok({...page,has_more:true}),ok({...page,meeting:{id:'123'}}),'{"ok":false}',ok({})];

@@ -11,6 +11,17 @@ function timestamp(value: unknown, scale = 1) {
   return n * scale;
 }
 
+// Join uses a UTC+8 wall clock; events may instead supply Unix seconds.
+function meetingStart(value: unknown) {
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value)) {
+    const iso = value.replace(' ', 'T');
+    const ms = timestamp(Date.parse(`${iso}+08:00`));
+    if (new Date(ms + 8 * 3600000).toISOString().slice(0,19) !== iso) throw new Error('Invalid meeting start');
+    return ms;
+  }
+  return timestamp(value, 1000);
+}
+
 function captions(raw: unknown, meetingId: string) {
   if (!object(raw) || (raw.event_type !== 'transcript_received' && raw.event_type !== 'meeting.activity')) return [];
   let payload = raw.payload;
@@ -42,7 +53,7 @@ export function createCaptions() {
     if (!label(id) || (meetingId !== undefined && meetingId !== id)) throw new Error('Invalid transcript meeting ID');
     // Validate the whole page before recording any deliveries, so a retry cannot lose rows.
     const items = page.events.flatMap(raw => captions(raw, id));
-    origin ??= start_time == null ? items[0]?.start : timestamp(start_time, 1000);
+    origin ??= start_time == null ? items[0]?.start : meetingStart(start_time);
     meetingId = id;
     const result: LiveSpeech[] = [];
     for (const { eventId, time, segment, start, speaker, text } of items) {

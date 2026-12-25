@@ -19,10 +19,10 @@ export class PlatformError extends Error {
 
 // Do not print raw CLI errors: they can contain identifiers, argv or meeting text.
 function failure(raw: string) {
-  const code = Number(raw.match(/\b(12000[124]|121003|10005|2000[12]|99991672)\b/)?.[1] ?? 0);
+  const code = Number(raw.match(/\b(12000[124]|1210(?:03|16)|10005|2000[12]|99991672)\b/)?.[1] ?? 0);
   if (code === 20001 || raw.includes('meeting_status_MEETING_END')) return new PlatformError(20001, '会议已结束');
   if (code === 10005 || code === 120004 || /bot is not in (the )?meeting/i.test(raw)) return new PlatformError(120004, '机器人不在会议中，请检查等候室与参会列表');
-  if (code === 120002) return new PlatformError(code, '请主持人开启 AI 总结及允许智能体加入会议');
+  if (code === 120002 || code === 121016) return new PlatformError(code, '请主持人开启 AI 总结及允许智能体加入会议');
   if (code === 121003) return new PlatformError(code, '检查会议号、会议是否开始、密码、审批及会控设置');
   if (code === 99991672 || /missing_scopes|missing required scope/i.test(raw)) return new PlatformError(99991672, '检查应用权限 vc:meeting.bot.join:write、发布与数据范围');
   if (!code && /\b(ETIMEDOUT|ECONNRESET|EAI_AGAIN|HTTP 50[234]|i\/o timeout)\b/i.test(raw)) {

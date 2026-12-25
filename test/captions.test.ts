@@ -23,6 +23,14 @@ test('CLI captions preserve string IDs, use meeting seconds and never dispatch c
   assert.deepEqual(read(input), []);
 });
 
+test('join wall clock is UTC+8 even on hosts in other time zones', () => {
+  const read = createCaptions();
+  const input = page(event(1, {...item, start_time_ms:Date.parse('2026-03-01T16:00:01.234Z')}));
+  const at = (start_time:string) => read({...input, meeting:{...input.meeting, start_time}});
+  assert.throws(() => at('2026-02-30 00:00:00'));
+  assert.equal(at('2026-03-02 00:00:00')[0].atMs,1234);
+});
+
 test('activity JSON and overlapping pages keep the first clock and ignore stale corrections', () => {
   const read = createCaptions();
   const first = event(1, item);
