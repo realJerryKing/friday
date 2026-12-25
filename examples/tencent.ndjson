@@ -1,0 +1,3 @@
+{"event":"meeting.asr-push","trace_id":"a","payload":[{"meeting_info":{"meeting_id":"demo"},"asr_content":[{"sid":"a","speech_time":"1800000001000","speaker":{"nickname":"甲"},"content":{"text":"项目周一评审。"}},{"sid":"b","speech_time":"1800000003000","speaker":{"nickname":"乙"},"content":{"text":"测试报告谁来整理？"}}]}]}
+{"event":"meeting.asr-push","trace_id":"b","payload":[{"meeting_info":{"meeting_id":"demo"},"asr_content":[{"sid":"a","speech_time":"1800000001000","speaker":{"nickname":"甲"},"content":{"text":"项目周二评审。"}}]}]}
+{"event":"meeting.asr-push","trace_id":"c","payload":[{"meeting_info":{"meeting_id":"demo"},"asr_content":[{"sid":"c","speech_time":"1800000005000","speaker":{"nickname":"甲"},"content":{"text":"我来整理测试报告。"}}]}]}

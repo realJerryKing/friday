@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { createReadStream, mkdirSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { transcripts } from './adapter.ts';
 import { discussion } from './discussion.ts';
@@ -6,8 +6,10 @@ import { answer, minutes } from './runtime.ts';
 import { bundledCli, checkFollow, meetingNumber, PlatformError } from './feishu.ts';
 import { attend } from './attend.ts';
 import { trialProbe } from './trial.ts';
+import { companion } from './companion.ts';
 
 async function* lines(input: AsyncIterable<Buffer>) {
+  const utf8 = new TextDecoder('utf-8',{fatal:true});
   let tail = Buffer.alloc(0);
   for await (const chunk of input) {
     let start = 0;
@@ -17,12 +19,12 @@ async function* lines(input: AsyncIterable<Buffer>) {
       if (tail.length + part.length > 65536) throw new Error('Oversized input');
       tail = Buffer.concat([tail, part]);
       if (lf < 0) break;
-      yield tail.toString('utf8');
+      yield utf8.decode(tail);
       tail = Buffer.alloc(0);
       start = lf + 1;
     }
   }
-  if (tail.length) yield tail.toString('utf8');
+  if (tail.length) yield utf8.decode(tail);
 }
 
 async function database() {
@@ -32,6 +34,9 @@ async function database() {
 }
 
 const help = `Friday · Node 24+
+  companion <zoom|tencent> [--demo] [--trial | --watch <question>]
+    --demo 只使用随附模拟数据。实时模式经标准输入读取已授权的外部字幕，Ctrl+C 停止本地读取。
+    环境变量 FRIDAY_MEETING_ID；Zoom 另需 FRIDAY_STREAM_ID。仅本地，不入会、不保存。
   follow --check     仅查询当前用户活跃会议数量，不读取事件或字幕。
   follow --meeting-number <9 digits or Feishu /j/ URL> [--trial]
     本人已入会后只读跟会；/stop 或 Ctrl+C 仅停止读取，不让任何人离会。仅本地、不保存。
@@ -49,7 +54,7 @@ const controller = new AbortController();
 const { signal } = controller;
 function stop() {
   controller.abort();
-  if (cmd !== 'join' && cmd !== 'follow') {
+  if (cmd !== 'join' && cmd !== 'follow' && cmd !== 'companion') {
     process.stdin.destroy();
     process.exitCode = 130;
   }
@@ -94,8 +99,37 @@ async function meetingCommand(mode: 'join' | 'follow') {
   }
 }
 
+async function companionCommand() {
+  const [provider,...flags] = args;
+  if (provider!=='zoom' && provider!=='tencent') throw Error('Usage');
+  const demo = flags[0]==='--demo';
+  if (demo) flags.shift();
+  const trial = flags.length===1 && flags[0]==='--trial';
+  const watch = flags[1]?.trim();
+  if (flags.length && !trial && (flags.length!==2 || flags[0]!=='--watch' || !watch || watch.startsWith('--') || watch.length>500)) {
+    throw Error('Usage');
+  }
+  const meetingId = demo ? 'demo' : process.env.FRIDAY_MEETING_ID ?? '';
+  const streamId = demo ? 'demo-stream' : process.env.FRIDAY_STREAM_ID ?? '';
+  const scope = provider==='zoom' ? {provider,meetingId,streamId} as const : {provider,meetingId} as const;
+  if (!meetingId.trim() || (provider==='zoom' && !streamId.trim())) throw Error('Missing scope');
+  const sinceMs = demo ? 1800000000000 : Date.now();
+  const input = demo ? createReadStream(new URL(`../examples/${provider}.ndjson`,import.meta.url)) : process.stdin;
+  const close = () => input.destroy();
+  signal.addEventListener('abort',close,{once:true});
+  const deadline = trial && !demo ? setTimeout(stop,90_000) : undefined;
+  try {
+    if (!await companion({...scope,sinceMs,input:lines(input),signal,demo,trial,watch,write:emit})) process.exitCode=1;
+  } finally {
+    clearTimeout(deadline);
+    signal.removeEventListener('abort',close);
+    close();
+  }
+}
+
 async function run() {
   if (cmd === '--help' || args.includes('--help')) { console.log(help); return; }
+  if (cmd === 'companion') return companionCommand();
   if (cmd === 'follow' && args.length === 1 && args[0] === '--check') {
     try { emit(await checkFollow(bundledCli,signal)); }
     catch (error) {

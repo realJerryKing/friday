@@ -1,0 +1,79 @@
+import { discussion } from './discussion.ts';
+import { tencentCaptions } from './tencent.ts';
+import { zoomCaptions } from './zoom.ts';
+import { trialReport } from './trial.ts';
+
+type Scope = {provider:'zoom'; meetingId:string; streamId:string} | {provider:'tencent'; meetingId:string};
+type Options = Scope & {
+  sinceMs:number;
+  input:AsyncIterable<string>;
+  signal:AbortSignal;
+  demo:boolean;
+  trial:boolean;
+  watch?:string;
+  write:(event:Record<string,unknown>) => void;
+};
+
+// Input is a pipeline from an authorized, authenticated receiver, never a public
+// webhook. Scope and stop come from the local operator, not the first packet.
+export async function companion(options:Options) {
+  const {provider,meetingId,sinceMs,input,signal,demo,trial,watch,write} = options;
+  if (trial && watch) throw Error('Unexpected watch');
+  const zoom = options.provider==='zoom' ? zoomCaptions(meetingId,options.streamId,sinceMs) : undefined;
+  const tencent = provider==='tencent' ? tencentCaptions(meetingId,sinceMs) : undefined;
+  if (!zoom && !tencent) throw Error('Unknown source');
+  const core = discussion('Friday');
+  const reportTrial = trial ? trialReport(event => {
+    write(event.kind==='trial' ? {...event,provider,demo,source:'external-transcript',outcome} : event);
+  },'follow') : undefined;
+  const emit = (event:Record<string,unknown>) => {
+    if (reportTrial) return reportTrial(event);
+    write(event);
+  };
+  const question = trial ? '刚刚讨论了什么？' : watch;
+  let readable = false, recovered = 0;
+  // Only bundled demo fixtures have a known finite length. Loss of a live
+  // pipe must never certify a successful stop or a complete transcript.
+  let outcome = 'interrupted';
+  write({kind:'source',provider,demo,trial,source:'external-transcript',saved:false});
+  try {
+    signal.throwIfAborted();
+    for await (const line of input) {
+      if (signal.aborted) break;
+      if (!line.trim()) continue;
+      if (Buffer.byteLength(line)>65536) throw Error('Oversized delivery');
+      const packet:unknown = JSON.parse(line);
+      const value = zoom?.read(packet);
+      const rows = tencent ? tencent(packet) : value ? [value.speech] : [];
+      if (!readable) {
+        readable = true;
+        emit({kind:'state',state:'events-readable'});
+      }
+      if (value?.recovered) write({kind:'warning',reason:'missing-original',count:++recovered});
+      let changed = false;
+      for (const speech of rows) {
+        if (signal.aborted) break;
+        const row = core.accept(speech);
+        if (!row) continue;
+        changed = true;
+        emit({kind:'upsert',row});
+      }
+      if (changed && question && !signal.aborted) {
+        const result = await core.query(question);
+        if (!signal.aborted) emit(result);
+      }
+    }
+    if (demo) outcome = 'demo-complete';
+  } catch {
+    if (!signal.aborted) outcome = 'invalid-input';
+  } finally {
+    zoom?.close();
+    emit({kind:'state',state:'follow-stopped'});
+  }
+  if (signal.aborted) outcome = 'stopped';
+  if (outcome==='interrupted' || outcome==='invalid-input') write({kind:'error',reason:outcome});
+  const {report} = await core.finish();
+  const complete = outcome==='stopped' || outcome==='demo-complete';
+  const passed = emit({kind:'end',source:'external-transcript',provider,demo,saved:false,outcome,...report});
+  return complete && report.count>0 && passed!==false;
+}

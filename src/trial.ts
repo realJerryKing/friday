@@ -63,9 +63,10 @@ export function trialReport(write: (value: Record<string,unknown>) => void, mode
           refs.every((ref,i) => current(ref) && ref.segment === recent[i].segment);
         const summaryRefs = summary?.evidence ?? [];
         const closed = mode === 'follow' ? detached && !left : left && !detached;
+        const demoComplete = mode==='follow' && event.source==='external-transcript' && event.demo===true && event.outcome==='demo-complete';
         const passed = readable && closed && latest.size > 0 && validMinutes && checked.size === latest.size &&
           matches(answer) && matches(summaryRefs) &&
-          event.outcome === 'stopped' && event.saved === false;
+          (event.outcome === 'stopped' || demoComplete) && event.saved === false;
         write({kind:'trial',readable,...(mode === 'follow' ? {mode,detached} : {left}),captions:latest.size,answerReferences:answer.filter(current).length,
           summaryReferences:summaryRefs.filter(current).length,minuteReferences:checked.size,passed});
         return passed;
