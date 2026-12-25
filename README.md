@@ -4,7 +4,7 @@ Friday 是为人与人协作而设计的 AI Agent，从会议开始。每个人�
 
 **本地优先 · 服务器可选 · 支持联邦协作的架构设计**。个人使用不要求注册 Friday 账号；需要无人值守时可自行部署服务。不同实例只交换双方授权的内容。详见[架构决策](docs/collaboration.md)。
 
-**当前状态：转写流原型。** 可接收标准化发言、处理修订、按需保存和检索，可选用 Pi 调用云模型。尚未直接加入会议、采集音频或控制桌面。云模型调用只通过了离线替身测试。
+**当前状态：独立参会原型，已通过模拟会议测试，待真实会议验证。** 可用飞书插件的应用身份请求入会、读取字幕、在本地终端问答和整理纪要。未接入音频或桌面控制。云模型默认关闭。
 
 ## 接入转写程序（Node.js 24+）
 
@@ -24,9 +24,30 @@ node src/live.ts forget demo
 - `--save` 在结束时以相同 ID 整份覆盖 `.friday/meetings.db` 中的共享记录。数据库未加密；`forget` 为逻辑删除，不清理系统备份。不同场次请用不同 ID。
 - 仅在获准外发时使用 `--cloud`。先运行 `npm ci --ignore-scripts` 并在环境中配置 `OPENAI_API_KEY`。结束时通过 Pi 向 OpenAI `gpt-4.1-mini` 提交至多五条发言的片段 ID、版本和正文，结果仅供审核，不执行工具。预算 2048（输入按 UTF-8 字节保守估算，输出最多 256 tokens，非计费硬上限）。预算不足、依赖或密钥缺失、请求失败或超过 8 秒时返回本地摘录。完整测试也需要安装 Pi。
 
+## 飞书独立参会（企业自建应用）
+
+```powershell
+node src/live.ts join --help
+# 下一条会真的发起入会请求；将占位符替换为已授权的目标
+node src/live.ts join --meeting-number "<9 位会议号或 https://vc.feishu.cn/j/…>" --leave-on-stop
+```
+
+使用专门的无密码测试会议，先取得与会者同意。仅 `join` 会入会，`--leave-on-stop` 必填，表示授权本次进程在停止或异常退出时尝试让机器人离会，不会结束全体会议。链接只取 `/j/` 后九位数字，不能使用短链或传密码。参会列表显示的是已配置应用的机器人名称，代码不能临时改名。
+
+按[飞书智能体入会指南](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/vc-v1/bot/user-guide/agent-meeting-user-guide)发布并安装企业自建应用，启用机器人和 `vc:meeting.bot.join:write`，检查数据范围（会议归属者包含与应用可用范围一致）。飞书 7.68+，lark-cli 1.0.70+。主持人在多人会议中开启「AI 总结」，再到「安全」开启「允许智能体加入会议」，需要时放行。Windows 默认使用当前用户目录下 `.dsh/profiles/desktop/node_modules/@larksuite/cli/bin/lark-cli.exe`，其他安装只通过可信本地配置指定 `FRIDAY_LARK_CLI` 绝对路径。
+
+1. `checking` 仅代表拿到会议 ID。请独立核对参会列表。`events-readable` 表示会议事件可读；首条 `upsert` 才证明已得到字幕。默认每轮结束后等 5 秒再查，网络和平台另有延迟。字幕更新后约每 30 秒显示一次最近摘录。
+2. 在同一个终端输入「刚才提到的发布条件是什么？」或 `/brief`。下一轮拉取后本地检索并附原文依据，不会往会中发消息。只有 `join` 加 `--cloud` 才允许在提问或请求简报时把问题和相关片段发给模型。结果仅基于可见字幕，不处理共享文档、音视频和聊天。
+3. 输入 `/leave` 或按 Ctrl+C。终端输入关闭也会请求停止。正常离会返回 `left`，`end` 包含发言、问题及待办候选和引用；候选不代表共识。异常或缺失字幕时不可视为完整纪要。若 `leave-unconfirmed`、入会响应异常或进程被强杀，主持人需立即核实参会列表，必要时手动移除机器人。
+4. 仅在允许明文保存时给 `join` 加 `--save`；按返回的 `vc-长会议ID` 更新 SQLite 快照。用 `node src/live.ts ask <id> "问题"` 查本地快照，`node src/live.ts minutes <id>` 取纪要，`node src/live.ts forget <id>` 删除。快照不代表实时状态，查当前进展请使用入会终端。
+
+无交互终端的受控测试可在 `join` 命令末尾加 `--trial`。这仍会真的申请入会；启动约 60 秒后排队询问最近讨论，90 秒时请求停止并离会。此模式禁用 `--cloud` 和 `--save`。等待入会也会计时。
+
+标准输出包含原文。即使未开启 `--save`，也不要把终端输出重定向到公共日志。停止 Friday 不会关闭飞书自身的 AI 总结或录制。
+
 ## 本地试跑
 
-在仓库根目录使用 Node.js 24+，无需安装依赖、配置密钥或联网：
+在仓库根目录使用 Node.js 24+，离线回放无需安装依赖、配置密钥或联网；完整测试先安装依赖：
 
 ```sh
 node src/cli.ts replay examples/seminar.json

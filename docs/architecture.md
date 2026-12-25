@@ -31,12 +31,14 @@ flowchart LR
 
 | 适配器 | 方案 | 必须验证 |
 | --- | --- | --- |
-| 飞书 | [开源 CLI](https://github.com/larksuite/cli) 的 `vc +meeting-join --as bot`；用返回的长会议 ID 增量读取 `+meeting-events`，保存游标 | 应用发布与权限、等候室、`transcript_received` 可用性、延迟、发言人字段；独立音频输出未知 |
+| 飞书 | 以应用身份执行 `vc +meeting-join --as bot`；用返回的长会议 ID 轮询 `+meeting-events`，优先复用平台游标，没有游标则重读，按事件与句子 ID 去重 | 入会命令、字幕字段已由官方文档确认；应用发布/安装、scope、数据范围及会议准入仍需真实会议验证 |
 | Zoom | 对开源浏览器参会组件二次开发，隔离 Chromium、Playwright、虚拟显示和音频 | 首先确认平台规则和组织许可，再验证可见身份、中文转写与断线恢复。不能把媒体流当作独立入会 |
 | Meet / Teams | 复用浏览器运行环境，各自实现入会和状态识别 | 分别验证身份、权限、媒体和版本兼容性 |
 | 腾讯会议 | 待调研允许的官方接入方式 | 未验证前不承诺独立入会 |
 
-入会状态：`idle → joining → waiting/admitted → active → leaving → ended`。被拒绝、被移除或凭据失效时停止，不绕过审批。单独报告入会、转写、控制和发言状态。当前 [Zoom Meeting SDK 使用说明](https://developers.zoom.us/docs/meeting-sdk/web/client-view.md) 不支持用普通 SDK 搭建 AI 记事员，浏览器路径也须另行确认资格。
+飞书会议事件 API 是分页读取/轮询，官方限制 100 次/分钟；CLI 暂无 transcript 专用的推送 event key。实时转写要求目标会议开启 AI 总结及「允许智能体加入会议」。MVP 轮询间隔 5 秒，发生事件时最多约 5 秒新鲜度，不承诺低延迟直播。入会状态：`idle → joining → admitted → active → leaving → ended`。被拒绝、被移除或凭据失效时停止，不绕过审批。单独报告入会与转写状态。当前 [官方事件 API](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/vc-v1/bot/events.md) 列出 `transcript_received_items`：`sentence_id`, `speaker.user_name`, `text`, `start_time_ms`, `end_time_ms`。当前 SDK 尚未校验这些字段的版本兼容和最终/草稿语义。
+
+必须在目标飞书租户安装可用的企业自建应用，应用身份开通 `vc:meeting.bot.join:write` 并配置会议数据范围；会议需主持人开启 AI 总结与允许智能体加入。入会为对外可见写操作，CLI 默认不自动重试。用户主动提供目标会议号并明确要求加入才执行。
 
 ```ts
 type Capability = 'transcript' | 'audioIn' | 'chatRead' | 'chatWrite' | 'speak' | 'share';

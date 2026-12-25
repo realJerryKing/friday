@@ -1,9 +1,11 @@
 import { mkdirSync } from 'node:fs';
+import { createInterface } from 'node:readline';
 import { transcripts } from './adapter.ts';
 import { session } from './meeting.ts';
-import { brief } from './runtime.ts';
+import { answer, brief, minutes } from './runtime.ts';
+import { bundledCli, meetingNumber } from './feishu.ts';
+import { attend } from './attend.ts';
 
-// Bound unfinished lines as well as parsed events. A broken producer may never send LF.
 async function* lines(input: AsyncIterable<Buffer>) {
   let tail = Buffer.alloc(0);
   for await (const chunk of input) {
@@ -28,49 +30,103 @@ async function database() {
   return new Memory('.friday/meetings.db');
 }
 
-const [cmd, id, ...args] = process.argv.slice(2);
+const help = `Friday · Node 24+
+  join --meeting-number <9 digits or Feishu /j/ URL> --leave-on-stop [--save] [--cloud] [--trial]
+    --trial: 90 秒无人值守测试，第 60 秒后请求最近讨论摘录，到期停止并离会。
+    会中在本终端输入问题或 /brief；/leave 或 Ctrl+C 停止采集并让机器人离会。
+    默认不落库，不外发给模型。--cloud 授权将提问与相关片段发往 OpenAI。
+  ask <saved-id> <question> [--cloud]    minutes <saved-id>
+  listen <id> [--save] [--cloud]        search <id> <term>    forget <id>`;
+const [cmd, ...args] = process.argv.slice(2);
 const emit = (value: unknown) => console.log(JSON.stringify(value));
 const controller = new AbortController();
+const { signal } = controller;
 function stop() {
   controller.abort();
-  process.stdin.destroy();
-  process.exitCode = 130;
+  if (cmd !== 'join') {
+    process.stdin.destroy();
+    process.exitCode = 130;
+  }
+}
+async function cloud(prompt:string, max:number, signal:AbortSignal) {
+  const { piModel } = await import('./pi.ts');
+  return piModel(prompt, max, signal);
+}
+
+async function join() {
+  const [option, target, ...flags] = args;
+  if (option !== '--meeting-number' || !target || !flags.includes('--leave-on-stop') ||
+    flags.some(x => !['--leave-on-stop','--save','--cloud','--trial'].includes(x)) || new Set(flags).size !== flags.length) throw Error('Usage');
+  const number = meetingNumber(target);
+  const trial = flags.includes('--trial');
+  if (trial && (flags.includes('--cloud') || flags.includes('--save'))) throw Error('Trial must stay local');
+  const db = flags.includes('--save') ? await database() : undefined;
+  const input = trial ? undefined : createInterface({input:process.stdin, terminal:!!process.stdin.isTTY, output:process.stderr});
+  input?.on('close', stop);
+  const queue: string[] = [];
+  const deadline = trial ? setTimeout(stop, 90_000) : undefined;
+  const recap = trial ? setTimeout(() => queue.push('刚刚讨论了什么？'), 60_000) : undefined;
+  input?.on('SIGINT', stop);
+  input?.on('line', line => {
+    const q = line.trim();
+    if (q === '/leave') stop();
+    else if (q && q.length <= 500 && queue.length < 8) queue.push(q);
+    else if (q) emit({kind:'warning',reason:'question-limit'});
+  });
+  try {
+    const success = await attend({cli:bundledCli, target:number, signal, emit,
+      save:db?.save.bind(db), question:() => queue.shift(), model:flags.includes('--cloud') ? cloud : undefined});
+    if (!success) process.exitCode = 1;
+  } finally {
+    clearTimeout(deadline);
+    clearTimeout(recap);
+    input?.off('close', stop);
+    input?.close();
+    db?.close();
+  }
 }
 
 async function run() {
-  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id ?? '')) throw new Error('Invalid id');
-  if ((cmd === 'search' && args.length === 1 && args[0].trim()) || (cmd === 'forget' && args.length === 0)) {
+  if (cmd === '--help' || args.includes('--help')) { console.log(help); return; }
+  if (cmd === 'join') return join();
+  const id = args.shift() ?? '';
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id) || id.startsWith('--')) throw Error('Invalid id');
+  if ((cmd === 'search' && args.length === 1 && args[0].trim()) ||
+      (cmd === 'ask' && args[0]?.trim() && !args[0].startsWith('--') && (args.length === 1 || (args.length === 2 && args[1] === '--cloud'))) ||
+      (['minutes','forget'].includes(cmd) && args.length === 0)) {
     const db = await database();
     try {
       if (cmd === 'search') emit(db.search(id, args[0]));
-      else { db.remove(id); emit({forgotten:id}); }
+      else if (cmd === 'forget') { db.remove(id); emit({forgotten:id}); }
+      else {
+        const view = db.load(id);
+        if (!view) throw Error('No stored meeting');
+        if (cmd === 'minutes') emit(minutes(view));
+        else emit(await answer(view,args[0],{signal, model:args[1] === '--cloud' ? cloud : undefined}));
+      }
     } finally { db.close(); }
     return;
   }
-  if (cmd !== 'listen' || args.some(x => !['--save','--cloud'].includes(x))) throw new Error('Usage');
+  if (cmd !== 'listen' || args.some(x => !['--save','--cloud'].includes(x))) throw Error('Usage');
   const meeting = session({title:id, agenda:['自由讨论']});
   let end = 0;
   for await (const event of transcripts(lines(process.stdin))) {
-    controller.signal.throwIfAborted();
+    signal.throwIfAborted();
     const accepted = meeting.accept(event);
     if (!accepted) continue;
     end = Math.max(end, accepted.atMs);
     emit({kind:'upsert', row:accepted});
   }
-  controller.signal.throwIfAborted();
-  meeting.accept({id:'\uE000end:'+crypto.randomUUID(),type:'stop',atMs:end});
+  signal.throwIfAborted();
+  meeting.accept({id:'stop:'+crypto.randomUUID(),type:'stop',atMs:end});
   const { shared } = meeting.snapshot();
-  if (!shared.rows.length) throw new Error('Empty stream');
-  const model = args.includes('--cloud') ? async (prompt:string, max:number, signal:AbortSignal) => {
-    const { piModel } = await import('./pi.ts');
-    return piModel(prompt, max, signal);
-  } : undefined;
-  const summary = await brief(shared, {model, signal:controller.signal});
-  controller.signal.throwIfAborted();
+  if (!shared.rows.length) throw Error('Empty stream');
+  const summary = await brief(shared, {model:args.includes('--cloud') ? cloud : undefined, signal});
+  signal.throwIfAborted();
   if (args.includes('--save')) {
     const db = await database();
     try {
-      controller.signal.throwIfAborted();
+      signal.throwIfAborted();
       db.save(id, shared);
     } finally { db.close(); }
   }
@@ -81,8 +137,8 @@ process.on('SIGINT', stop);
 process.on('SIGTERM', stop);
 try { await run(); }
 catch {
-  if (!controller.signal.aborted) {
-    console.error('Friday: failed. Check input, storage and syntax: listen <id> [--save] [--cloud] | search <id> <term> | forget <id>');
+  if (!signal.aborted || cmd === 'join') {
+    console.error('Friday: failed. Check input, storage and syntax.\n' + help);
     process.exitCode = 1;
   }
 } finally {

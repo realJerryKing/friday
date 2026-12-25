@@ -27,6 +27,21 @@ test('stream revisions, opt-in memory, rejected controls and removal', t => {
   }
   const search = () => JSON.parse(run(['search','A','项目']).stdout);
   assert.deepEqual(search().map((r:any) => r.revision),[2,1]);
+  assert.equal(JSON.parse(run(['ask','A','项目']).stdout).evidence.length,2);
+  assert.equal(JSON.parse(run(['minutes','A']).stdout).sections[0].discussion.length,2);
   assert.equal(run(['forget','A']).status,0);
   assert.deepEqual(search(),[]);
+});
+
+test('help and invalid combinations do not start a bot or implicitly join on ask', () => {
+  const run = (...args:string[]) => spawnSync(process.execPath, ['src/live.ts',...args], {
+    encoding:'utf8',timeout:5000,env:{...process.env,FRIDAY_LARK_CLI:process.execPath},
+  });
+  assert.equal(run('join','--help').status,0);
+  for (const args of [['ask','--meeting-number','123456789','--question','问题'],
+    ['join','--meeting-number','123456789'],['join','--meeting-number','123456789','--leave-on-stop','--trial','--cloud']]) {
+    const result = run(...args);
+    assert.equal(result.status,1);
+    assert.equal(result.stdout,'');
+  }
 });
