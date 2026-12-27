@@ -1,4 +1,5 @@
 import type { DiscussionView } from './discussion.ts';
+import {termKeys} from './terms.ts';
 
 type Row = DiscussionView['rows'][number];
 type Ref = Pick<Row, 'segment' | 'revision' | 'atMs'>;
@@ -18,7 +19,7 @@ const common = new Set(`
 `.trim().split(/\s+/u));
 
 function keywords(text: string) {
-  const terms = new Set<string>();
+  const terms = new Set<string>(termKeys(text));
   let previous = '';
   for (const { segment, isWordLike } of words.segment(text.toLowerCase())) {
     if (!isWordLike || common.has(segment) || /^\p{N}+$/u.test(segment)) {

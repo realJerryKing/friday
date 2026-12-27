@@ -1,6 +1,7 @@
 import type { replay } from './meeting.ts';
 import {track} from './tracker.ts';
 import {parseGrounded} from './grounding.ts';
+import {termKeys} from './terms.ts';
 import type {Speech} from './adapter.ts';
 
 type View = ReturnType<typeof replay>['shared'];
@@ -32,18 +33,24 @@ const recap = /^(?:请问)?(?:刚刚|刚才|最近|之前)(?:我们|大家)?(?:�
 function retrieve(view: View, question: string) {
   // Only a topic-free recap may fall back to recent speech.
   if (recap.test(question.trim())) return view.rows.slice(-5);
+  const technical=termKeys(question);
   const terms = new Set<string>();
   for (const { segment, isWordLike } of words.segment(question.toLowerCase())) {
-    if (isWordLike && [...segment].length > 1 && !fillers.has(segment)) terms.add(segment);
+    if (isWordLike && [...segment].length > 1 && !fillers.has(segment) &&
+        !(technical.length && /^[a-z0-9]+$/i.test(segment.normalize('NFKC')) &&
+          technical.some(key=>key.includes(segment.normalize('NFKC').toLowerCase())))) terms.add(segment);
   }
-  if (!terms.size) return [];
+  if (!terms.size && !technical.length) return [];
   const keywords = [...terms];
   return view.rows.map(row => {
+    const keys=technical.length?termKeys(row.text):[];
+    const matches=technical.filter(key=>keys.includes(key)).length;
+    if (technical.length && !matches) return {row,score:0};
     const text = row.text.toLowerCase();
     const hits = keywords.filter(term => text.includes(term));
     // A generic qualifier alone does not identify the subject of a question.
     const relevant = keywords.length === 1 || hits.some(term => !/^(条件|时间|问题|内容|情况)$/.test(term));
-    return { row, score: relevant ? hits.length : 0 };
+    return { row, score: matches*3+(relevant ? hits.length : 0) };
   }).filter(x => x.score > 0)
     .sort((a, b) => b.score - a.score || b.row.atMs - a.row.atMs)
     .slice(0, 5).map(x => x.row);

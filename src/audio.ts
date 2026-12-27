@@ -1,5 +1,6 @@
 import {discussion} from './discussion.ts';
 import {links} from './links.ts';
+import {audioHealth} from './health.ts';
 import type {Speech} from './adapter.ts';
 
 type Channel = 'remote' | 'mic';
@@ -24,6 +25,8 @@ type Options = {
   capture:(signal:AbortSignal)=>AsyncIterable<string>;
   // Trusted host injection only; no environment-driven model or automatic uploads.
   pulseModel?:(prompt:string,maxTokens:number,signal:AbortSignal)=>Promise<string>;
+  save?:(markdown:string)=>Promise<string>;
+  levelsOnly?:boolean;
 };
 
 // The native helper supplies silence on the same 20 ms clock for both streams.
@@ -42,7 +45,10 @@ export function meter(stats=counters()) {
   };
 }
 
-export async function audioMeeting({mic,emit,now,controls,connect,capture,pulseModel}:Options) {
+export async function audioMeeting({mic,emit:write,now,controls,connect,capture,pulseModel,save,levelsOnly=false}:Options) {
+  const health=audioHealth(levelsOnly);
+  const emit:Emit=event=>{health.observe(event);write(event);};
+  let saveRequested=false,confirmUntil=-1;
   const core = discussion('Friday');
   const channels:Channel[] = mic ? ['remote','mic'] : ['remote'];
   const totals = {remote:counters(),mic:counters()};
@@ -77,9 +83,23 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture,pulseM
   const detach = controls(raw=>{
     const line = raw.trim();
     if (stopped || !line) return;
-    if (line.length>500) return emit({kind:'warning',reason:'question-limit'});
     cancelPulse();
-    if (line==='/stop') { stopped=true; abort.abort(); wake(); }
+    const confirmed=confirmUntil>=0 && now()<confirmUntil;
+    confirmUntil=-1;
+    if (line.length>500) return emit({kind:'warning',reason:'question-limit'});
+    if (line==='/health') return emit(health.snapshot());
+    if (line==='/help') return emit({kind:'help',text:'/health 音源诊断 · /pause 暂停 · /resume 恢复 · /stop 结束不保存'+
+      (levelsOnly?'':' · /pulse 摘录 · /review 回顾 · /follow 1 追问 · /coach on|off 提醒 · /track on|off 跟踪 · /report 草稿'+(save?' · /save 结束并保存（需二次确认）':''))});
+    if (line==='/save' || line.startsWith('/save ')) {
+      if (!save || levelsOnly) return emit({kind:'warning',reason:'save-unavailable'});
+      if (line==='/save') {
+        confirmUntil=now()+30000;
+        return emit({kind:'save-confirm',text:'确认有权保留含发言原文的纪要后，30 秒内输入 /save confirm 结束并写入主目录 Friday-Reports。输入 /stop 结束不保存，其他命令取消确认。'});
+      }
+      if (!confirmed || line!=='/save confirm') return emit({kind:'warning',reason:'save-not-confirmed'});
+      saveRequested=true;
+    }
+    if (line==='/stop' || saveRequested) { stopped=true; abort.abort(); wake(); }
     else if (line==='/pause') {
       paused=true; window.length=0; core.warn('paused'); abort.abort();
       if (!inGap) gapStart ??= Math.round(now()-origin);
@@ -196,6 +216,19 @@ export async function audioMeeting({mic,emit,now,controls,connect,capture,pulseM
   }
   if (cause) emit({kind:'recovery',reason:cause,confirmed:report.count,automaticRetry:false,
     notice:guidance[cause]+' 下方仅含已确认内容，可能缺少尾句。未自动保存。请重新确认授权和目标后再开启新会话。'});
-  emit({kind:'end',outcome:failed?'interrupted':'stopped',saved:false,...report});
-  return !failed && report.count>0;
+  let saved=false;
+  if (saveRequested && save) {
+    if (failed || !report.count) emit({kind:'warning',reason:failed?'save-interrupted':'save-empty'});
+    else {
+      try {
+        const draft=core.queryLocal('/report');
+        if (!('markdown' in draft) || typeof draft.markdown!=='string') throw Error();
+        const path=await save(draft.markdown);
+        saved=true;
+        emit({kind:'saved',path});
+      } catch { emit({kind:'warning',reason:'save-failed',text:'未能确认保存成功，请检查本地目录及权限。'}); }
+    }
+  }
+  emit({kind:'end',outcome:failed?'interrupted':'stopped',saved,...report});
+  return !failed && report.count>0 && (!saveRequested || saved);
 }

@@ -2,7 +2,7 @@
 
 ## 会前：只做离线演练
 
-- [ ] 在 Friday 根目录打开独立的 PowerShell 终端（Node.js 24.2+），依次运行：
+- [ ] 在 Friday 根目录打开独立的 PowerShell 终端（Node.js 24.2+），运行 `node scripts/checkup.ts`。若需定位失败阶段，再分步运行：
 
   ```powershell
   node scripts/preflight.ts
@@ -33,6 +33,9 @@
 - [ ] 默认不采本机麦克风。仅在另获授权后才在末尾加 `--mic`；会议软件静音不会关闭这一路。核对启动提示中的 PID、离线模式和麦克风状态，看到 `streaming` 后用首条 `upsert` 核对内容。
 
 ## 会中与收尾
+
+- [ ] `/help` 查看命令。用 `/health` 核对两路电平和转写条数；`suspectedDuplicates` 持续增加时，先暂停，检查耳机、外放和麦克风距离。相同发言也可能只是复述。
+- [ ] 如获准保留明文纪要，可用 `/save` **替代**下面的 `/stop`，30 秒内输入 `/save confirm`，其他命令取消确认。等 `saved: true`，按 `saved` 事件中的路径查看草稿，人工核对后再分享。不会保存音频或完整逐字稿，短会的摘录仍可能包含全部发言。不要使用共享或自动同步的目录。
 
 - [ ] 输入 `/coach on` 开启主动提醒，`/coach off` 关闭。问题之后三条发言未匹配关键词时可能提醒，**不代表无人回答**。用 `/pulse` 看重点、`/review` 对照后续发言。
 - [ ] 私密讨论前输入 `/pause`，等 `paused` 再开口。确认仍是同一目标且授权有效才 `/resume`，等 `streaming`；暂停期间不补录。

@@ -5,6 +5,7 @@ import {access} from 'node:fs/promises';
 import {audioMeeting} from './audio.ts';
 import {openAsr} from './asr.ts';
 import {openLocal} from './local-asr.ts';
+import {saveReport} from './export-report.ts';
 
 const binary = fileURLToPath(new URL('../.local/Capture.exe',import.meta.url));
 const usage = 'node src/windows-audio.ts --pid PID --started FILETIME --consent (--levels | --local | --deepgram) [--mic]';
@@ -50,9 +51,11 @@ async function main() {
   await access(binary);
   const key = process.env.DEEPGRAM_API_KEY;
   if (cloud && !key) throw Error('Missing key');
-  if (mode!=='--levels') console.error('Friday | /pulse 当前摘录 · /review 问题回顾 · /coach on|off 提醒 · /track on|off 跟踪 · /report 草稿');
+  console.error('Friday | /help 查看命令 · /health 音源诊断 · /stop 结束不保存');
+  if (mode!=='--levels') console.error('Friday | /pulse 当前摘录 · /review 问题回顾 · /report 草稿 · /save 结束并保存（需确认）');
   console.error(`Friday | ${cloud?'Deepgram 云转写':local?'本地离线转写':'仅本地电平'} | PID ${native[1]} | 麦克风${mic?'开启（独立于会议静音）':'关闭'} | /pause /resume /stop`);
   const ok = await audioMeeting({mic,now:()=>performance.now(),
+    levelsOnly:mode==='--levels',save:mode==='--levels'?undefined:saveReport,
     capture:signal=>nativeFrames(native,signal,reason=>console.error(`Friday: ${reason}`)),
     connect:async (_,text,fail,signal)=>local ? openLocal(text,fail,signal) : cloud ? openAsr(key!,text,fail,signal) : {write(){},async close(){}},
     controls:receive=>{
