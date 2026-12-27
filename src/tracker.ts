@@ -26,21 +26,31 @@ export function track(rows: readonly Row[]) {
     const old = current.get(row.segment);
     if (!old || row.revision > old.revision) current.set(row.segment, row);
   }
+  const result=tracker();
+  for(const row of current.values())result.add(row);
+  return result.read();
+}
+
+// Unique segments only. A revision must invalidate the accumulator in its owner.
+export function tracker() {
   const groups = { openQuestions: [] as Clue[], disagreementClues: [] as Clue[], actionCandidates: [] as Clue[] };
   let throughMs = 0, truncated = false;
-  for (const { segment, revision, atMs, speaker, text } of [...current.values()].sort((a,b) => a.atMs - b.atMs)) {
-    throughMs = atMs;
+  function add({segment,revision,atMs,speaker,text}:Row){
+    throughMs = Math.max(throughMs,atMs);
     if (text.length > 512 || segment.length > 256 || speaker.length > 128) {
       truncated = true;
-      continue;
+      return;
     }
     const kind = classify(text.trim());
-    if (!kind) continue;
+    if (!kind) return;
     const group = groups[kind];
-    if (group.length === 5) { group.shift(); truncated = true; }
     group.push({ text, speaker, evidence: { segment, revision, atMs } });
+    group.sort((a,b)=>a.evidence.atMs-b.evidence.atMs);
+    if (group.length > 5) { group.shift(); truncated = true; }
   }
-  return { source: 'local', throughMs, ...groups, truncated,
+  function read(){return { source: 'local', throughMs, ...structuredClone(groups), truncated,
     notice: '按原话提示疑问、分歧线索和待办候选，不判断是否已解决，不代表决定或承诺，不执行操作。' +
       (truncated ? '每类仅保留最近五条，过长的发言或标识已略过。' : '') };
+  }
+  return {add,read};
 }

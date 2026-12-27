@@ -33,9 +33,19 @@ function quote({ speaker, text, evidence }: ReturnType<typeof track>['openQuesti
 }
 
 export function renderReport(view: DiscussionView, warnings: CoverageWarning[]): string {
+  const clues = track(view.rows);
+  const categories = [
+    ['疑问', clues.openQuestions], ['分歧线索', clues.disagreementClues], ['待办候选', clues.actionCandidates],
+  ] as const;
+  const first = view.rows[0], last = view.rows.at(-1);
+  const span = !first || !last ? '暂无记录' : first.atMs === last.atMs
+    ? `仅 ${stamp(first.atMs)}` : `${stamp(first.atMs)} – ${stamp(last.atMs)}`;
   const lines = [
     `# ${plain(view.title)} · 会议纪要草稿`, '',
     `> Friday 本地整理 · ${view.rows.length} 条可见发言。仅依据收到的最新版本，不代表完整记录或会议共识。`,
+    '', '## 复核概览', '',
+    `- 可见发言首末时间：${span}。`,
+    `- 下方讨论跟踪所列（每类最近至多五条）：${categories.map(([title, items]) => `${title} ${items.length} 条`).join('、')}。`,
     '', '## 记录缺口与提示', '',
   ];
   for (const warning of new Set(warnings)) {
@@ -56,11 +66,8 @@ export function renderReport(view: DiscussionView, warnings: CoverageWarning[]):
     else lines.push(...highlights.map(quote));
   });
 
-  const clues = track(view.rows);
   lines.push('', '## 讨论跟踪', '', clues.notice);
-  for (const [title, items] of [
-    ['疑问', clues.openQuestions], ['分歧线索', clues.disagreementClues], ['待办候选', clues.actionCandidates],
-  ] as const) {
+  for (const [title, items] of categories) {
     lines.push('', `### ${title}`, '');
     if (!items.length) lines.push('未识别到相关线索。');
     else lines.push(...items.map(quote));

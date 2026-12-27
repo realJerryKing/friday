@@ -30,7 +30,7 @@ const words = new Intl.Segmenter('zh', { granularity: 'word' });
 const fillers = new Set('刚才 刚刚 最近 前面 之前 我们 大家 会议 请问 提到 讨论 说过 关于 什么 哪些 怎么 如何 时候 为什么 是否 有无 有没有'.split(' '));
 const recap = /^(?:请问)?(?:刚刚|刚才|最近|之前)(?:我们|大家)?(?:讨论|提到|说|聊)(?:了|过)?(?:什么|哪些内容)[?？。！!]*$/u;
 
-function retrieve(view: View, question: string) {
+function retrieve(view: View, question: string,cache?:Map<string,string[]>) {
   // Only a topic-free recap may fall back to recent speech.
   if (recap.test(question.trim())) return view.rows.slice(-5);
   const technical=termKeys(question);
@@ -43,8 +43,12 @@ function retrieve(view: View, question: string) {
   if (!terms.size && !technical.length) return [];
   const keywords = [...terms];
   return view.rows.map(row => {
-    const keys=technical.length?termKeys(row.text):[];
-    const matches=technical.filter(key=>keys.includes(key)).length;
+    let keys=technical.length?cache?.get(row.segment):undefined;
+    if(technical.length && !keys){
+      keys=termKeys(row.text);
+      cache?.set(row.segment,keys);
+    }
+    const matches=technical.filter(key=>keys?.includes(key)).length;
     if (technical.length && !matches) return {row,score:0};
     const text = row.text.toLowerCase();
     const hits = keywords.filter(term => text.includes(term));
@@ -134,13 +138,13 @@ function sourceContext(view: View, input: string, thread = false) {
 
 // Local-only queries finish on the same turn as the snapshot. Neither a pending
 // network read nor a later correction can reorder the answer after a newer row.
-export function localQuery(view: View, question: string, warnings?: ReadonlySet<CoverageWarning>) {
+export function localQuery(view: View, question: string, warnings?: ReadonlySet<CoverageWarning>,cache?:Map<string,string[]>) {
   if (question === '/track') return {kind:'tracking', ...track(view.rows), warnings:[...(warnings ?? [])]};
   if (question === '/digest') return {kind:'digest', ...digest(view,warnings)};
   if (/^\/thread(?:\s|$)/.test(question)) return {...sourceContext(view,question.slice(7).trim(),true),warnings:[...(warnings ?? [])]};
   if (/^\/source(?:\s|$)/.test(question)) return sourceContext(view,question.slice(7).trim());
   const recap = question === '/brief';
-  return {kind:recap ? 'brief' : 'answer', ...local(recap ? recent(view) : retrieve(view,question),recap),
+  return {kind:recap ? 'brief' : 'answer', ...local(recap ? recent(view) : retrieve(view,question,cache),recap),
     throughMs:view.rows.at(-1)?.atMs ?? 0};
 }
 

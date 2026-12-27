@@ -1,5 +1,5 @@
 import type { Speech } from './adapter.ts';
-import {track} from './tracker.ts';
+import {track,tracker} from './tracker.ts';
 import {renderReport} from './report.ts';
 import {cues} from './cues.ts';
 import {rollingMemory} from './rolling.ts';
@@ -35,6 +35,8 @@ export function discussion(title: string) {
   const warnings = new Set<CoverageWarning>();
   const snapshot = () => core.snapshot().shared;
   const memory=rollingMemory();
+  let tracking=tracker(), unique=0, dirty=false;
+  const cache=new Map<string,string[]>();
   let epoch=0, since=0, paused=false;
   const context=()=>{
     const {anchors,recent}=memory.read();
@@ -46,6 +48,14 @@ export function discussion(title: string) {
   const follow = /^(?:\/follow|然后呢|后来呢|接下来呢|后来大家怎么说的)(?:\s+(\d+))?[？?。]*$/u;
   const reset = () => { refs=[]; generation++; };
   const queryLocal = (question:string) => {
+    if(question==='/track'){
+      if(dirty){
+        tracking=tracker();
+        for(const row of snapshot().rows)tracking.add(row);
+        dirty=false;
+      }
+      return {kind:'tracking',...tracking.read(),warnings:[...warnings]};
+    }
     if (question==='/pulse') {
       const result=pulseLocal(context());
       reset(); refs=result.evidence.slice();
@@ -71,7 +81,7 @@ export function discussion(title: string) {
       const ref=refs[index];
       question=`/thread 〔${ref.segment} v${ref.revision}〕`;
     }
-    const result=localQuery(view,question,warnings);
+    const result=localQuery(view,question,warnings,cache);
     if ('evidence' in result && !stopped) {
       reset();
       if ('focus' in result && result.focus) {
@@ -95,6 +105,13 @@ export function discussion(title: string) {
       if (stopped) throw Error('Discussion closed');
       const row = core.accept(speech);
       if (row) {
+        if(core.ordinal(row)===unique){
+          unique++;
+          if(!dirty)tracking.add(row);
+        }else{
+          dirty=true;
+          cache.delete(row.segment);
+        }
         throughMs = Math.max(throughMs, row.atMs);
         if (!paused && row.atMs>=since) { memory.accept(row,core.ordinal(row)); epoch++; }
       }
@@ -123,6 +140,7 @@ export function discussion(title: string) {
     async finish(options: Inference = {}) {
       if (stopped) throw Error('Discussion closed');
       stopped = true;
+      cache.clear();
       memory.clear(); epoch++;
       reset();
       core.accept({type:'stop', id:'stop:'+crypto.randomUUID(), atMs:throughMs});

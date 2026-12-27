@@ -6,7 +6,20 @@ type Ref = Pick<Row, 'segment' | 'revision' | 'atMs'>;
 type Link = { question: Ref; response?: Ref; terms: string[] };
 const ref = ({ segment, revision, atMs }: Row): Ref => ({ segment, revision, atMs });
 
-const question = /[?？]|[吗呢][。！!，,]*$|请问|是否|能否|有没有|要不要|是不是|能不能|可不可以|行不行|对不对|谁|哪|如何|怎么|何时|什么|多少|几时|多久|^(?:who|what|when|where|why|which|how|(?:can|could|should|would|do|will)\s+(?:you|we|they|i))\b/iu;
+const explicit = /[?？]|[吗呢][。！!，,]*$|请问|^(?:who|what|when|where|why|which|how|(?:can|could|should|would|do|will)\s+(?:you|we|they|i))\b/iu;
+const question = /是否|能否|有没有|要不要|是不是|能不能|可不可以|行不行|对不对|谁|哪|如何|怎么|何时|什么|多少|几时|多久/u;
+
+function isQuestion(text: string) {
+  if (explicit.test(text)) return true;
+  if (!question.test(text)) return false;
+  // Mask only the declarative phrase: the same ASR row may contain a follow-up.
+  const rest = text
+    .replace(/我们?(?:已经|早就|都)?(?:知道|清楚|明白)(?:该|应该)?(?:怎么|如何|何时|谁|什么时候|为什么|是否)/gu, ' ')
+    .replace(/(?:什么时候|何时|几时)(?=[^，,。！!；;\n]{0,16}[，,]?\s*(?:目前|暂时)?(?:还没有?|尚未|未)(?:确定|定|敲定|明确))/gu, ' ')
+    .replace(/(?:谁|哪[个天里]|怎么|(?<!为)什么(?:时候)?)都(?:可以|行|一样)/gu, ' ');
+  return question.test(rest);
+}
+
 const words = new Intl.Segmenter('zh', { granularity: 'word' });
 const common = new Set(`
   我 你 他 她 它 谁 这 那 在 是 有 来 要 能 会 可 的 了 就 还 再 先 都 不 没 给 由 把 做 看 说 吗 呢
@@ -44,7 +57,7 @@ export function links({ rows, gaps }: Pick<DiscussionView, 'rows' | 'gaps'>): Li
   const questions = new Set<number>();
   let start = rows.length;
   while (start && questions.size < 8) {
-    if (question.test(rows[--start].text.trim())) questions.add(start);
+    if (isQuestion(rows[--start].text.trim())) questions.add(start);
   }
   if (!questions.size) return [];
   const result: Link[] = [];
