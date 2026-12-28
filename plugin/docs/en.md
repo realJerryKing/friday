@@ -1,7 +1,7 @@
 # Friday meeting center
 
-Open Friday from the sidebar or composer. Start a rehearsal and return to the center to launch another. All sessions on this host share three independent scripts. The badge counts running rehearsals. Select timestamps to review evidence. Replay resets only the selected meeting.
+Open Friday, create a meeting and try the silent sample first. This linked development build needs the full checkout, Node 24.2+, offline models and Windows helpers.
 
-You can also ask the session agent to pause or inspect Friday. Synthetic tool results may enter DSH history. Buttons do not require a model.
+Obtain consent before capturing a dedicated app and its child processes. Do not use ambiguous app names or shared browser tabs. The optional microphone is independent of in-call mute. Switching panels does not stop capture. Stop explicitly and check the status. Up to three meetings share one exclusive microphone slot.
 
-This preview only uses fictional dialogue. It does not join calls, access audio devices or launch Pi. Progress is in memory and may be lost on restart.
+Owner panels on this host share in-memory transcripts. Export manually before restart, removal or deletion. Links indicate keyword overlap only. Agent tools and slash commands use fictional scripts only. Friday does not join calls or fall back to cloud ASR.

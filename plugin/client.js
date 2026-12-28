@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const { createElement: h, useState, useRef, useEffect } = React
     const ns = 'friday.rehearsal'
-    function createStore(ctx) {
+    function createStore(ctx, local = false) {
       let snapshot = { meetings: [], busy: true, error: false }
       let timer, pending, closed = false
       const listeners = new Set()
@@ -12,6 +12,12 @@ window.__ModuleLoader__.load({
         snapshot = next
         for (const fn of listeners) fn()
       }
+      async function call(args, signal) {
+        const result = await ctx.connection.rpc.call('/friday', local ? 'local' : 'rehearsal', args, signal)
+        if (!result.ok) throw new Error(result.error?.message || '')
+        return result.value
+      }
+      let watching = false
       async function run(action = 'status', id) {
         if (closed || (pending && snapshot.busy)) return
         clearTimeout(timer)
@@ -20,17 +26,18 @@ window.__ModuleLoader__.load({
         const timeout = setTimeout(() => request.abort(), 8000)
         if (action !== 'status') publish({ ...snapshot, busy: true })
         try {
-          const result = await ctx.connection.rpc.call('/friday', 'rehearsal', id ? { action, id } : { action }, request.signal)
+          const result = await call(id ? { action, id } : { action }, request.signal)
           if (closed || request !== pending) return
-          if (!result.ok || !Array.isArray(result.value?.meetings)) throw Error()
-          publish({ meetings: result.value.meetings, busy: false, error: false })
+          if (!Array.isArray(result?.meetings)) throw Error()
+          publish({ meetings: result.meetings, busy: false, error: false })
         } catch {
           if (!closed && request === pending) publish({ ...snapshot, busy: false, error: true })
         } finally {
           clearTimeout(timeout)
           if (!closed && request === pending) {
             pending = null
-            const next = snapshot.meetings.flatMap(m => m.state === 'running' ? [m.nextMs + 50] : [])
+            const next = local ? watching && snapshot.meetings.some(inProgress) ? [500] : [] :
+              snapshot.meetings.flatMap(m => m.state === 'running' ? [m.nextMs + 50] : [])
             timer = setTimeout(run, snapshot.error ? 10000 : Math.min(4000, ...next))
           }
         }
@@ -39,8 +46,10 @@ window.__ModuleLoader__.load({
         run()
         return () => { closed = true; clearTimeout(timer); pending?.abort(); listeners.clear() }
       })
-      return { run, getSnapshot: () => snapshot, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) } }
+      return { run, call, watch(value) { watching = value; if (value) run() },
+        getSnapshot: () => snapshot, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) } }
     }
+    function inProgress(m) { return !['ended', 'interrupted'].includes(m.state) }
 
     const zh = {
       brand: 'Friday', title: '会议中心', entry: 'Friday · 会议中心', back: '返回对话', open: '进入工作台',
@@ -48,11 +57,24 @@ window.__ModuleLoader__.load({
       idle: '未开始', running: '演练中', paused: '已暂停', ended: '已结束',
       start: '开始演练', restart: '重新演练', pause: '暂停', resume: '继续', stop: '结束', latest: '回到最新',
       status: '刷新', loading: '正在同步', failed: '无法同步 Friday，请刷新重试。', stale: '同步中断，显示上次结果。请刷新重试。',
-      transcript: '发言原文', notes: '问题与回应线索', cite: '查看原文',
+      transcript: '发言原文', notes: '问题与回应线索', cite: '查看原文', reviewHint:'最近 200 条中的疑问与相关发言，仅按关键词关联，不代表已解决。',
       empty: '开始演练后，合成发言将按时间出现。', waiting: '等待发言…',
       hint: '出现关联线索后，点击时间可查看对应发言。', none: '本次演练暂无内容。',
+      local: '本地会议', demo: '文本演练', create: '新增会议', cancel: '取消', name: '会议名称', source: '应用音频', choose: '请选择目标应用', quiet: '当前无声',
+      mic: '麦克风', include: '同时转写我的默认麦克风', taken: '麦克风已由其他会议使用。', sample: '静默样本', trial: '用样本试转写',
+      offline: '只处理离线样本，不采集应用或麦克风。', consent: '我已获得参会者同意，授权本次采集并在本机转写所选应用及其子进程的声音',
+      plusMic: '和我的默认麦克风', capture: '开始本地转写', newHint: '请先自行入会。Friday 不会入会或发言。切换面板不会停止采集。',
+      memory: '转写在各对话间共享，仅保存在内存。重启或卸载前请手动导出。', limit: '最多同时进行 3 场会议，请先结束一场。',
+      background: '本地会议尚未停止，切换到文本演练不会中止采集。', refreshSources: '刷新应用列表', required: '必填，最多 60 字', sampleMic: '模拟麦克风声道',
+      noMeetings: '暂无会议。新增会议后，可选择应用或试用静默样本。', noSource: '没有可用的应用音频。请先让目标应用播放声音再刷新。',
+      connecting: '连接中', streaming: '转写中', stopping: '正在结束', interrupted: '已中断', stopLocal: '停止', active: '进行中',
+      remove: '删除', confirm: '确认删除', irreversible: '删除此会议及全部转写和标记？无法撤销。', mark: '标记', unmark: '取消标记', marked: '只看标记',
+      search: '搜索发言或来源', follow: '跟随最新', older: '上一页', newer: '下一页', noMatch: '没有匹配的发言。', emptyLocal: '没有转写内容。',
+      copy: '复制全部', copied: '已复制全部转写。', download: '导出全部 TXT', sent: '已请求下载，请检查下载列表。', transferError: '操作失败，请检查剪贴板或下载权限。',
+      syncError: '请求未确认，请刷新并核对会议状态。', retry: '重试', disconnected: '同步中断，采集可能仍在继续，请刷新核对。',
     }
     const en = {
+      reviewHint:'Questions and related remarks in the last 200 lines. Keyword overlap does not imply resolution.',
       brand: 'Friday', title: 'Meeting center', entry: 'Friday · Meeting center', back: 'Back to chat', open: 'Open workspace',
       privacy: 'Synthetic text only. No recording or connection to real meetings.', live: 'Playing', lines: 'Lines', links: 'Clues',
       idle: 'Ready', running: 'Playing', paused: 'Paused', ended: 'Ended',
@@ -61,6 +83,18 @@ window.__ModuleLoader__.load({
       transcript: 'Transcript', notes: 'Questions and possible replies', cite: 'Show source',
       empty: 'Start the rehearsal to see the sample conversation unfold.', waiting: 'Waiting for speech…',
       hint: 'When a clue appears, select its timestamp to see the source.', none: 'Nothing to show for this rehearsal.',
+      local: 'Local meetings', demo: 'Text rehearsals', create: 'New meeting', cancel: 'Cancel', name: 'Meeting name', source: 'App audio', choose: 'Choose an app', quiet: 'Silent now',
+      mic: 'Microphone', include: 'Include my default microphone', taken: 'Another meeting is using the microphone.', sample: 'Silent sample', trial: 'Try a sample',
+      offline: 'Uses offline samples only, without app or microphone capture.', consent: 'I have participant consent and authorize local capture and transcription of the selected app and its subprocesses',
+      plusMic: ' and my default microphone', capture: 'Start local transcription', newHint: 'Join the meeting yourself. Friday does not join or speak. Switching panels does not stop capture.',
+      memory: 'Transcripts are shared across chats and kept in memory only. Export before restarting or unloading.', limit: 'Up to 3 concurrent meetings. Stop one first.',
+      background: 'A local meeting is still active. Switching to text rehearsals does not stop capture.', refreshSources: 'Refresh apps', required: 'Required, up to 60 characters', sampleMic: 'Simulate microphone channel',
+      noMeetings: 'No meetings yet. Create one to select an app or try a silent sample.', noSource: 'No audio apps found. Play audio in the target app, then refresh.',
+      connecting: 'Connecting', streaming: 'Transcribing', stopping: 'Stopping', interrupted: 'Interrupted', stopLocal: 'Stop', active: 'In progress',
+      remove: 'Delete', confirm: 'Confirm deletion', irreversible: 'Delete this meeting, transcript and bookmarks? This cannot be undone.', mark: 'Bookmark', unmark: 'Unmark', marked: 'Bookmarks only',
+      search: 'Search speech or source', follow: 'Follow latest', older: 'Previous', newer: 'Next', noMatch: 'No matching speech.', emptyLocal: 'No transcript.',
+      copy: 'Copy all', copied: 'Full transcript copied.', download: 'Export all TXT', sent: 'Download requested. Check your downloads.', transferError: 'Check clipboard or download permissions.',
+      syncError: 'Request not confirmed. Refresh and check meeting status.', retry: 'Retry', disconnected: 'Sync interrupted. Capture may still be running. Refresh to check.',
     }
     const css = `
       .friday-panel { container-type:inline-size; flex:1; width:100%; height:100%; min-height:0; min-width:0; overflow:auto; overscroll-behavior:contain;
@@ -82,7 +116,19 @@ window.__ModuleLoader__.load({
       .friday-panel .friday-primary, .friday-panel .friday-cite, .friday-panel [data-current] { color:var(--accent); background:var(--tint); border-color:transparent }
       .friday-panel .friday-cite { font-size:12px; padding:2px 7px; margin:4px 5px 0 0 }
       .friday-entry:hover, .friday-panel button:enabled:hover { background:var(--dsw-alias-bg-layer-2); border-color:var(--dsw-alias-border-l2) }
-      .friday-panel button:disabled { opacity:.55; cursor:wait }
+      .friday-panel button:disabled { opacity:.55; cursor:not-allowed }
+      .friday-panel input:not([type=checkbox]), .friday-panel select { background:var(--dsw-alias-bg-base); color:inherit; font:inherit;
+        min-width:0; max-width:100%; padding:6px 10px; border:1px solid var(--dsw-alias-border-l2); border-radius:8px }
+      .friday-panel input, .friday-panel progress { accent-color:var(--accent) }
+      .friday-panel .friday-form { display:grid; gap:14px; margin-top:14px; grid-template-columns:minmax(0,1fr) }
+      .friday-panel .friday-form label:not(:has(input[type=checkbox])) { display:grid; gap:4px }
+      .friday-panel .friday-row > input { flex:1; min-width:min(180px,100%) }
+      .friday-panel .friday-level { display:inline-block; width:110px; height:7px; border-radius:6px; background:var(--dsw-alias-bg-layer-2); overflow:hidden }
+      .friday-panel .friday-level span { display:block; height:100%; background:var(--accent); transition:width .2s }
+      .friday-panel .friday-danger { color:var(--dsw-alias-state-error-primary) }
+      .friday-panel .friday-row + .friday-row { margin-top:12px }
+      .friday-panel [data-state=streaming] { color:var(--dsw-alias-state-success-primary) }
+      .friday-panel [data-state=interrupted] { color:var(--dsw-alias-state-error-primary) }
       .friday-entry:focus-visible, .friday-panel :focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px }
       .friday-panel .friday-state { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--dsw-alias-label-secondary) }
       .friday-panel .friday-state::before { content:''; background:currentColor; width:6px; height:6px; border-radius:50% }
@@ -103,11 +149,13 @@ window.__ModuleLoader__.load({
       return h('svg', { width: size, height: size, viewBox: '0 0 20 20', 'aria-hidden': true },
         h('path', { d: 'M2 9v2m4-6v10m4-13v16m4-12v8m4-6v4', stroke: active ? 'var(--dsw-alias-brand-primary)' : 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round' }))
     }
-    function Badge({ store, t, wide }) {
-      const { meetings, error } = React.useSyncExternalStore(store.subscribe, store.getSnapshot)
-      const count = meetings.filter(m => m.state === 'running').length
+    function Badge({ store, local, t, wide }) {
+      const demo = React.useSyncExternalStore(store.subscribe, store.getSnapshot)
+      const real = React.useSyncExternalStore(local.subscribe, local.getSnapshot)
+      const count = real.meetings.filter(inProgress).length + demo.meetings.filter(m => m.state === 'running').length
+      const error = real.error || demo.error
       if (!count && !error) return null
-      const label = error ? t('failed') : `${t('live')} · ${count}`
+      const label = error ? t('failed') : `${t('active')} · ${count}`
       const color = error ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-brand-primary)'
       return h('span', { title: label, 'aria-label': label, role: 'img', style: wide
         ? { color, fontSize: 12, fontWeight: 600, padding: '0 6px', borderRadius: 9, background: `color-mix(in srgb,${color} 12%,transparent)` }
@@ -177,17 +225,249 @@ window.__ModuleLoader__.load({
                 'aria-pressed': current === id, onClick: () => cite(id) }, row.speaker, clock(row.atMs))
             })))), 'hint')))
     }
-    function Center({ ctx, store, t }) {
+    function button(text, onClick, disabled = false, className = '') {
+      return h('button', { type: 'button', onClick, disabled, className }, text)
+    }
+    function check(text, checked, change, disabled = false) {
+      return h('label', null, h('input', { type: 'checkbox', checked, disabled, onChange: e => change(e.target.checked) }), ' ', text)
+    }
+    function Alert({ message }) {
+      return message ? h('div', { role: 'alert', className: 'friday-error' }, message) : null
+    }
+    function NewMeeting({ local, t, act, busy, taken, disabled, cancel }) {
+      const [info, setInfo] = useState(null)
+      const [error, setError] = useState('')
+      const [revision, refresh] = useState(0)
+      const [name, setName] = useState('')
+      const [sourceId, choose] = useState('')
+      const [mic, include] = useState(false)
+      const [sampleMic, simulate] = useState(false)
+      const [consent, authorize] = useState(false)
+      useEffect(() => {
+        const req = new AbortController()
+        local.call({ action: 'sources' }, AbortSignal.any([req.signal, AbortSignal.timeout(15000)]))
+          .then(value => { if (!req.signal.aborted) setInfo(value) })
+          .catch(err => { if (!req.signal.aborted) setError(err.message || t('failed')) })
+        return () => req.abort()
+      }, [revision, local, t])
+      useEffect(() => { if (taken) { include(false); authorize(false) } }, [taken])
+      const title = name.trim()
+      const blocked = busy || disabled || !title
+      return h('section', { className: 'friday-form' },
+        h('div', { className: 'friday-row' }, h('strong', { className: 'friday-grow' }, t('create')),
+          button(t('refreshSources'), () => { choose(''); authorize(false); setInfo(null); setError(''); refresh(n => n + 1) }, busy || (!info && !error)),
+          button(t('cancel'), cancel, busy)),
+        h('small', null, t('newHint')),
+        h('label', null, t('name'), h('input', { value: name, required: true, placeholder: t('required'), maxLength: 60, disabled: busy, onChange: e => { setName(e.target.value); authorize(false) } })),
+        !info && !error && h('progress', { 'aria-label': t('loading') }), h(Alert, { message: error }),
+        info && h(React.Fragment, null,
+          info.hints.map((hint, i) => h('small', { key: i }, hint)),
+          h('label', null, t('source'), h('select', { value: sourceId, disabled: busy || !info.ready, onChange: e => { choose(e.target.value); authorize(false) } },
+            h('option', { value: '' }, t('choose')), info.sources.map(s => h('option', { key: s.id, value: s.id }, s.name, s.active ? '' : ` · ${t('quiet')}`)))),
+          info.ready && !info.sources.length && h('small', null, t('noSource')),
+          check(t('include'), mic, value => { include(value); authorize(false) }, busy || taken), taken && h('small', null, t('taken')),
+          check(t('consent') + (mic ? t('plusMic') : ''), consent, authorize, busy || !sourceId || !info.ready),
+          h('div', { className: 'friday-row' }, button(t('capture'), () => {
+            authorize(false); choose(''); setInfo({ ...info, sources: info.sources.filter(s => s.id !== sourceId) })
+            act({ action: 'start', title, sourceId, mic, consent })
+          }, blocked || !info.ready || !sourceId || !consent || (mic && taken), 'friday-primary')),
+          h('div', { className: 'friday-row', style: { borderTop: '1px solid var(--line)', paddingTop: 14 } },
+            button(t('trial'), () => act({ action: 'rehearse', title, mic: sampleMic }), blocked || !info.rehearsalReady),
+            check(t('sampleMic'), sampleMic, simulate, busy || !info.rehearsalReady),
+            h('small', null, t('offline')))))
+    }
+    function Levels({ meeting, t }) {
+      function channel(key, label) {
+        const value = meeting.state === 'streaming' ? Math.round(100 * Math.min(1, Math.max(0, meeting.levels[key]))) : 0
+        return h('small', { className: 'friday-row' }, label, h('span', { className: 'friday-level', role: 'meter', 'aria-label': label,
+          'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': value }, h('span', { style: { width: `${value}%` } })), `${value}%`)
+      }
+      return h('div', { className: 'friday-row' }, channel('remote', t('source')), meeting.mic && channel('mic', t('mic')))
+    }
+    function Transcript({ meeting, local, t, act, busy, revision }) {
+      const { id, count } = meeting
+      const [data, setData] = useState({ rows: [], marks: new Set(), loaded: false, revision: -1 })
+      const [failure, fail] = useState('')
+      const [retry, reload] = useState(0)
+      const [query, search] = useState('')
+      const [pairs, setPairs] = useState([])
+      const [reviewing, review] = useState(false)
+      const [marked, onlyMarked] = useState(false)
+      const [page, turn] = useState(null)
+      const [feedback, report] = useState('')
+      const list = useRef(null)
+      const download = useRef(null)
+      const { rows, marks } = data
+      useEffect(() => {
+        if (!reviewing) return
+        const req = new AbortController()
+        local.call({action:'review',id},AbortSignal.any([req.signal,AbortSignal.timeout(8000)]))
+          .then(value=>{if(!req.signal.aborted)setPairs(value.items)})
+          .catch(()=>{if(!req.signal.aborted)report(t('failed'))})
+        return ()=>req.abort()
+      },[reviewing,id,rows.length,local,t])
+      // A changing live count must not cancel a long initial backfill on every new line.
+      const behind = rows.length < count
+      useEffect(() => {
+        if (!behind && data.revision === revision && !failure) return
+        const req = new AbortController()
+        async function readPages() {
+          const added = []
+          let result
+          do {
+            result = await local.call({ action: 'rows', id, offset: rows.length + added.length }, AbortSignal.any([req.signal, AbortSignal.timeout(10000)]))
+            if (req.signal.aborted) return
+            if (result.more && !result.rows.length) throw Error()
+            added.push(...result.rows)
+          } while (result.more && rows.length + added.length < count)
+          setData({ rows: added.length ? rows.concat(added) : rows, marks: new Set(result.bookmarks), loaded: true, revision })
+          fail('')
+        }
+        readPages().catch(err => { if (!req.signal.aborted) fail(err.message || t('failed')) })
+        return () => req.abort()
+      }, [local, id, behind, behind ? rows.length : 0, revision, retry, t])
+      const needle = query.trim().toLowerCase()
+      const matches = React.useMemo(() => !needle && !marked ? rows : rows.filter(r => (!marked || marks.has(r.id)) &&
+        `${r.speaker} ${r.text}`.toLowerCase().includes(needle)), [needle, marked, rows, marks])
+      const pages = Math.max(1, Math.ceil(matches.length / 80))
+      const current = Math.min(page ?? pages, pages)
+      const visible = matches.slice(80 * (current - 1), 80 * current)
+      React.useLayoutEffect(() => {
+        if (page == null) list.current.scrollTop = list.current.scrollHeight
+      }, [page, matches.length])
+      React.useLayoutEffect(() => {
+        if (page != null) list.current.scrollTop = 0
+      }, [current, needle, marked])
+      async function transfer(copy) {
+        const text = [meeting.title, new Date(meeting.startedAt).toLocaleString(), meeting.rehearsal ? t('sample') : meeting.source, '',
+          ...rows.map(r => `${marks.has(r.id) ? '★ ' : ''}[${clock(r.atMs)}] ${r.speaker}: ${r.text}`)].join('\r\n')
+        try {
+          if (copy) await navigator.clipboard.writeText(text)
+          else {
+            const href = URL.createObjectURL(new Blob(['\uFEFF', text], { type: 'text/plain;charset=utf-8' }))
+            try { download.current.href = href; download.current.click() }
+            finally { download.current.removeAttribute('href'); setTimeout(() => URL.revokeObjectURL(href), 1000) }
+          }
+          report(t(copy ? 'copied' : 'sent'))
+        } catch { report(t('transferError')) }
+      }
+      const loading = !data.loaded || rows.length < count
+      const blocked = loading || !rows.length || !!failure || busy || data.revision !== revision
+      return h('section', { style: { marginTop: 14 } },
+        h('div', { className: 'friday-row' }, h('strong', null, t('transcript')), h('small', { className: 'friday-grow' }, `${matches.length} / ${rows.length}`),
+          button(t('copy'), () => transfer(true), blocked), button(t('download'), () => transfer(false), blocked),
+          h('a', { ref: download, hidden: true, download: `Friday-${meeting.startedAt}.txt` })),
+        h('div', { className: 'friday-row' }, h('input', { type: 'search', value: query, placeholder: t('search'), 'aria-label': t('search'),
+          onChange: e => { search(e.target.value); turn(e.target.value ? 1 : null) } }),
+          check(t('marked'), marked, value => { onlyMarked(value); turn(value ? 1 : null) }),
+          check(t('follow'), page == null, value => turn(value ? null : current))),
+        h('details',{onToggle:e=>review(e.currentTarget.open)},h('summary',null,t('notes')),
+          h('small',null,t('reviewHint')),pairs.length ? pairs.map(pair=>h('article',{key:pair.question},
+            [pair.question,pair.response].map(key=>{
+              const row=rows[Number(key)-1]
+              return row && h('div',{key},button(clock(row.atMs),()=>{search('');onlyMarked(false);turn(Math.ceil(Number(key)/80));
+                requestAnimationFrame(()=>list.current?.querySelector(`[data-row="${row.id}"]`)?.scrollIntoView({block:'center'}))},false,'friday-cite'),row.text)
+            }))) : h('small',null,t('none'))),
+        feedback && h('small', { role: 'status' }, feedback),
+        failure ? h('div', null, h(Alert, { message: failure }), button(t('retry'), () => reload(n => n + 1))) : loading && h('progress', { 'aria-label': t('loading') }),
+        h('div', { className: 'friday-list', ref: list, onScroll: e => {
+          const node = e.currentTarget
+          if (page == null && node.scrollHeight - node.scrollTop - node.clientHeight > 32) turn(current)
+        } }, visible.length ? visible.map(row => h('article', { key: row.id, 'data-row':row.id, 'data-current': marks.has(row.id) ? '' : undefined },
+          h('small', null, h('span', null, h('time', null, clock(row.atMs)), ' · ', row.speaker),
+            button(marks.has(row.id) ? `★ ${t('unmark')}` : `☆ ${t('mark')}`, () => act({ action: 'bookmark', id, rowId: row.id }), busy, 'friday-cite')), row.text)) :
+          !loading && h('article', null, h('small', null, t(rows.length ? 'noMatch' : inProgress(meeting) ? 'waiting' : 'emptyLocal')))),
+        pages > 1 && h('div', { className: 'friday-row' }, button(t('older'), () => turn(current - 1), current === 1), `${current} / ${pages}`,
+          button(t('newer'), () => turn(current + 1), current === pages), button(t('latest'), () => turn(null), page == null)))
+    }
+    function LocalCenter({ ctx, local, t, switchMode }) {
+      const { meetings, busy: syncing, error } = React.useSyncExternalStore(local.subscribe, local.getSnapshot)
+      const [selected, select] = useState(null)
+      const [creating, create] = useState(false)
+      const [busy, wait] = useState(false)
+      const [message, show] = useState('')
+      const [confirm, ask] = useState(false)
+      const [revision, refresh] = useState(0)
+      const request = useRef(null)
+      const meeting = meetings.find(m => m.id === selected)
+      const active = meetings.filter(inProgress)
+      const full = active.length >= 3
+      useEffect(() => {
+        local.watch(true)
+        return () => { local.watch(false); request.current?.abort() }
+      }, [local])
+      function open(id) { select(id); create(false); ask(false); show('') }
+      async function act(args) {
+        if (request.current) return
+        const req = request.current = new AbortController()
+        wait(true); show('')
+        try {
+          const result = await local.call(args, AbortSignal.any([req.signal, AbortSignal.timeout(20000)]))
+          if (req.signal.aborted) return
+          if (args.action === 'delete') open(null)
+          if (args.action === 'start' || args.action === 'rehearse') open(result.id)
+          refresh(n => n + 1)
+        } catch (err) {
+          if (!req.signal.aborted) show(err.name === 'Error' && err.message || t('syncError'))
+        } finally {
+          request.current = null
+          if (!req.signal.aborted) { wait(false); local.run() }
+        }
+      }
+      function metadata(m) {
+        return h('small', null, new Date(m.startedAt).toLocaleString(), ' · ', m.rehearsal ? t('sample') : m.source,
+          m.mic ? ` + ${t('mic')}` : '', ' · ', clock(Math.max(0, (m.endedAt ?? Date.now()) - m.startedAt)))
+      }
+      function control(action, label = action, className = '') {
+        return button(t(label), () => act({ action, id: meeting.id }), busy || (error && action === 'resume'), className)
+      }
+      return h(React.Fragment, null,
+        h('header', null, h(Icon, { size: 19, active: true }), h('strong', { className: 'friday-grow' }, t('brand')),
+          (syncing || busy) && h('progress', { style: { width: 42 }, 'aria-label': t('loading') }),
+          button(t('status'), () => { local.run(); refresh(n => n + 1) }, busy || syncing),
+          button(`← ${t(meeting || creating ? 'title' : 'back')}`, () => meeting || creating ? open(null) : ctx.layout.selectPanel(null), busy)),
+        h(Alert, { message: error && t('disconnected') }), h(Alert, { message }),
+        meeting ? h(React.Fragment, null,
+          h('nav', null, h('h1', { className: 'friday-grow' }, meeting.title), h(State, { meeting, t }),
+            meeting.state === 'streaming' && control('pause'), meeting.state === 'paused' && control('resume', 'resume', 'friday-primary'),
+            inProgress(meeting) ? meeting.state !== 'stopping' && control('stop', 'stopLocal', 'friday-danger') : !confirm && button(t('remove'), () => ask(true), busy)),
+          confirm && h('div', { className: 'friday-row' }, t('irreversible'), button(t('cancel'), () => ask(false), busy), control('delete', 'confirm', 'friday-danger')),
+          h('div', { className: 'friday-row' }, metadata(meeting)),
+          inProgress(meeting) && !error && h(Levels, { meeting, t }),
+          h(Alert, { message: meeting.notice }),
+          h(Transcript, { key: meeting.id, meeting, local, t, act, busy, revision })) : h(React.Fragment, null,
+          h('nav', null, h('h1', { className: 'friday-grow' }, t('local')),
+            !creating && button(t('demo'), switchMode, busy),
+            !creating && button(`＋ ${t('create')}`, () => { create(true); show('') }, full || busy || syncing || error, 'friday-primary')),
+          full && h('small', null, t('limit')),
+          creating && h(NewMeeting, { local, t, act, busy, disabled: full || error, taken: active.some(m => !m.rehearsal && m.mic), cancel: () => open(null) }),
+          !creating && !meetings.length && !syncing && !error && h('p', null, t('noMeetings')),
+          h('div', { className: 'friday-cards' }, meetings.map(m => h('button', { key: m.id, type: 'button', disabled: busy, className: 'friday-card', onClick: () => open(m.id) },
+            h('span', { className: 'friday-row' }, h(State, { meeting: m, t }), h('small', null, `${t('lines')} ${m.count}`)),
+            h('strong', null, m.title), metadata(m), m.notice && h('small', { className: 'friday-danger' }, m.notice),
+            h('span', { className: 'friday-open' }, t('open'), h('span', { 'aria-hidden': true }, '→')))))),
+        h('p', null, h('small', null, t('memory'), meeting && inProgress(meeting) && !meeting.rehearsal ? ` ${t('newHint')}` : '')))
+    }
+    function BackgroundNotice({ local, t, back }) {
+      const { meetings, error } = React.useSyncExternalStore(local.subscribe, local.getSnapshot)
+      if (!error && !meetings.some(m => !m.rehearsal && inProgress(m))) return null
+      return h('p', { role: 'status', className: 'friday-row' }, t(error ? 'disconnected' : 'background'), button(t('local'), back))
+    }
+    function Center({ ctx, store, local, t }) {
       const { meetings, busy, error } = React.useSyncExternalStore(store.subscribe, store.getSnapshot)
       const [selected, select] = useState(null)
+      const [demo, rehearse] = useState(false)
       const meeting = meetings.find(m => m.id === selected)
+      if (!demo) return h('div', { className: 'friday-panel' }, h('style', null, css), h('div', { className: 'friday-inner' },
+        h(LocalCenter, { ctx, local, t, switchMode: () => rehearse(true) })))
       return h('div', { className: 'friday-panel' }, h('style', null, css), h('div', { className: 'friday-inner' },
         h('header', null, h(Icon, { size: 19, active: true }), h('strong', { className: 'friday-grow' }, t('brand')),
           busy && h('progress', { style: { width: 42 }, 'aria-label': t('loading') }),
           h('button', { type: 'button', disabled: busy, onClick: () => store.run('status') }, t('status')),
-          h('button', { type: 'button', onClick: () => meeting ? select(null) : ctx.layout.selectPanel(null) }, '← ', t(meeting ? 'title' : 'back'))),
+          h('button', { type: 'button', onClick: () => meeting ? select(null) : rehearse(false) }, '← ', t(meeting ? 'demo' : 'local'))),
         error && h('div', { role: 'alert', className: 'friday-error' }, t(meetings.length ? 'stale' : 'failed')),
-        !meeting && h('nav', null, h('h1', null, t('title')), h('small', null, meetings.length)),
+        h(BackgroundNotice, { local, t, back: () => { select(null); rehearse(false) } }),
+        !meeting && h('nav', null, h('h1', null, t('demo')), h('small', null, meetings.length)),
         h('small', { style: { display: 'block', marginTop: 12 } }, t('privacy')),
         meeting ? h(Workspace, { key: meeting.id, meeting, store, t, busy, error }) :
           h('div', { className: 'friday-cards' }, meetings.map(m => h('button', { key: m.id, type: 'button', className: 'friday-card', onClick: () => select(m.id) },
@@ -201,13 +481,14 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.locale.register(ns, { zh, en }))
         const t = ctx.locale.bind(ns)
         const store = createStore(ctx)
+        const local = createStore(ctx, true)
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist', id: 'friday', order: 40, label: () => t('brand'),
         }, Icon))
         ctx.slots.inject('sidebar.panellist.trailing', () => ctx.slots.register({
           name: 'sidebar.panellist.trailing', id: 'friday',
-        }, ({ wide }) => h(Badge, { wide, store, t })))
-        ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'friday' }, () => h(Center, { ctx, store, t })))
+        }, ({ wide }) => h(Badge, { wide, store, local, t })))
+        ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'friday' }, () => h(Center, { ctx, store, local, t })))
         ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
           name: 'conversation.composer.dock', id: 'friday', order: 5, label: () => t('entry'),
         }, () => h(React.Fragment, null, h('style', null, css),

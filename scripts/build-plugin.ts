@@ -19,3 +19,16 @@ if(process.argv.includes('--check')) {
   if((await readFile(file,'utf8')).replaceAll('\r\n','\n')!==content) throw Error('Stale plugin: npm run build:plugin');
 } else await writeFile(file,content);
 console.log(`Friday engine: ${Object.keys(result.metafile.inputs).length} modules, ${Buffer.byteLength(content)} bytes`);
+
+// The linked installation uses a sibling checkout for the isolated Node worker.
+const local=await build({absWorkingDir:root,entryPoints:['src/local-host.ts'],bundle:true,
+  format:'esm',platform:'node',target:'node22',write:false,metafile:true,charset:'utf8',
+  define:{'import.meta.main':'false'},
+  banner:{js:'// Generated from src/local-host.ts by npm run build:plugin. Do not edit.'}});
+for(const output of Object.values(local.metafile.outputs))for(const item of output.imports){
+  if(!/^node:(crypto|child_process|fs|path|url|util|os|module)$/.test(item.path))throw Error(`Unexpected host import: ${item.path}`);
+}
+const hostFile=new URL('../plugin/local.js',import.meta.url);
+if(process.argv.includes('--check')){
+  if((await readFile(hostFile,'utf8')).replaceAll('\r\n','\n')!==local.outputFiles[0].text)throw Error('Stale local host');
+}else await writeFile(hostFile,local.outputFiles[0].text);

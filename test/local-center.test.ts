@@ -1,0 +1,201 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {companion,PanelError} from '../src/local-center.ts';
+import type {Source} from '../src/sources.ts';
+
+type Deps=Parameters<typeof companion>[0];
+type Start=Parameters<Deps['launch']>[0];
+type Event=Parameters<Deps['launch']>[1];
+
+function fixture(){
+  const targets:Source[]=[11,12,21,31,41].map(pid=>({pid,name:`应用${pid}`,started:`1300000000000000${pid}`,
+    active:true,ancestors:pid===12?[11]:[]}));
+  const workers:{start:Start;event:Event;exit:()=>void;commands:string[];disposed:number}[]=[];
+  const flags={windowsLocalReady:true,offlineRehearsalReady:true,failLaunch:false};
+  const center=companion({
+    preflight:()=>({...flags,hints:[]} as ReturnType<Deps['preflight']>),
+    listSources:async()=>structuredClone(targets),
+    launch(start,event,exit){
+      if(flags.failLaunch)throw Error('private launch detail');
+      const worker={start,event,exit,commands:[] as string[],disposed:0};
+      workers.push(worker);
+      return {send(command){worker.commands.push(command);},dispose(){worker.disposed++;}};
+    }
+  });
+  const act=(action:string,args:Record<string,unknown>={},signal=new AbortController().signal)=>center.act({action,...args},signal);
+  const sources=async()=>(await act('sources')).sources!;
+  const status=async()=>(await act('status')).meetings!;
+  const rows=async(id:string,offset=0)=>act('rows',{id,offset});
+  const start=async(sourceId:string,mic=false)=>(await act('start',{title:'合成会议',mic,sourceId,consent:true})).id!;
+  return {act,sources,status,rows,start,targets,workers,flags,dispose:center.dispose};
+}
+
+const speech=(text:string,speaker='应用音频',atMs=0)=>({kind:'upsert',row:{text,speaker,atMs}});
+
+test('question links point to the correct row, and never cross a pause',async()=>{
+  const {sources,start,workers,act}=fixture();
+  const id=await start((await sources())[0].id);
+  const {event}=workers[0];
+  event(speech('芯片验证怎么做？'));
+  event(speech('芯片验证用仿真。','应用音频',100));
+  event(speech('开发板能否量产？','应用音频',200));
+  event({kind:'state',state:'paused'});
+  event({kind:'state',state:'streaming'});
+  event(speech('开发板量产。','应用音频',300));
+  assert.deepEqual((await act('review',{id})).items,[{question:'1',response:'2'},{question:'3',response:undefined}]);
+});
+
+test('concurrent selections cannot double-book a PID or either direction of its process tree',async()=>{
+  for(const [first,second] of [[0,0],[0,1],[1,0]]){
+    const {sources,start,workers}=fixture();
+    const a=(await sources())[first].id,b=(await sources())[second].id;
+    assert.notEqual(a,b);
+    const results=await Promise.allSettled([start(a),start(b)]);
+    assert.equal(workers.length,1);
+    assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+    const failure=results.find(r=>r.status==='rejected');
+    assert.ok(failure?.reason instanceof PanelError);
+    assert.match(failure.reason.message,/重叠/);
+  }
+});
+
+test('selection is opaque, single-use, time limited and bound to the original process identity',async t=>{
+  const {sources,start,targets,workers}=fixture();
+  let now=1000;
+  t.mock.method(Date,'now',()=>now);
+  const [a,b,c,d]=await sources();
+  assert.deepEqual(a,{id:a.id,name:'应用11',active:true});
+  await assert.rejects(start('11'),/过期/);
+  targets[0].started='130000000000000099';
+  await assert.rejects(start(a.id),/退出或重新启动/);
+  await assert.rejects(start(a.id),/过期/);
+  targets[1].name='另一应用';
+  await assert.rejects(start(b.id),/退出或重新启动/);
+  targets.splice(2,1);
+  await assert.rejects(start(c.id),/退出或重新启动/);
+  now+=300001;
+  await assert.rejects(start(d.id),/过期/);
+  assert.equal(workers.length,0);
+});
+
+test('explicit consent, mic choice and local readiness are required; rehearsal has no live input',async()=>{
+  const {act,sources,flags,workers}=fixture();
+  const args={sourceId:(await sources())[0].id,title:'合成会议',mic:false};
+  for(const extra of [{},{consent:false},{consent:'true'},{consent:true,mic:1},{consent:true,pid:11}])
+    await assert.rejects(act('start',{...args,...extra}),PanelError);
+  flags.windowsLocalReady=false;
+  await assert.rejects(act('start',{...args,consent:true}),/授权/);
+  assert.deepEqual(await sources(),[]);
+  await assert.rejects(act('rehearse',args),PanelError);
+  const demo={title:'合成',mic:true};
+  flags.offlineRehearsalReady=false;
+  await assert.rejects(act('rehearse',demo),/尚未就绪/);
+  flags.offlineRehearsalReady=true;
+  await act('rehearse',demo);
+  assert.deepEqual(workers.map(w=>w.start),[{type:'rehearse',mic:true}]);
+});
+
+test('mic stays reserved through pause and stopping; fourth live meeting waits for exit',async()=>{
+  const {sources,start,act,status,workers,targets}=fixture();
+  const [a,,b,c,d]=await sources();
+  const id=await start(a.id,true);
+  await assert.rejects(start(a.id,true),/过期/);
+  const w=workers[0];
+  assert.deepEqual(w.start,{type:'start',pid:11,started:targets[0].started,mic:true});
+  w.event({kind:'state',state:'streaming'});
+  await act('pause',{id});
+  w.event({kind:'state',state:'paused'});
+  await assert.rejects(start(b.id,true),/麦克风/);
+  await act('resume',{id});
+  await act('stop',{id});
+  assert.deepEqual(w.commands,['pause','resume','stop']);
+  await assert.rejects(start(c.id,true),/麦克风/);
+  await start((await sources())[2].id);
+  await start((await sources())[3].id);
+  w.event({kind:'end',outcome:'stopped'});
+  await assert.rejects(start(d.id),/三场/);
+  w.exit();
+  assert.equal((await status()).find(m=>m.id===id)?.state,'ended');
+  await start((await sources())[4].id,true);
+  assert.equal(workers.length,4);
+});
+
+test('pages and bookmarks stay meeting-local; status and returned pages do not expose mutable internals',async()=>{
+  const {workers,start,sources,act,rows,status}=fixture();
+  const [a,,b]=await sources();
+  const id=await start(a.id),other=await start(b.id,true);
+  const [x,y]=workers;
+  x.event(speech('禁用的麦克风','本机麦克风'));
+  for(let i=1;i<=201;i++)x.event(speech(`合成甲${i}`));
+  y.event(speech('合成乙','本机麦克风'));
+  const mark={id,rowId:'201'};
+  await act('bookmark',mark);
+  const page=await rows(id);
+  assert.equal(page.rows!.length,200);
+  assert.equal(page.more,true);
+  page.rows![0].text='篡改';
+  page.bookmarks!.pop();
+  assert.equal((await rows(id)).rows![0].text,'合成甲1');
+  assert.deepEqual(await rows(id,200),{rows:[{id:'201',text:'合成甲201',atMs:0,speaker:'应用音频'}],more:false,bookmarks:['201']});
+  assert.deepEqual(await rows(other),{rows:[{id:'1',text:'合成乙',atMs:0,speaker:'本机麦克风'}],more:false,bookmarks:[]});
+  await act('bookmark',mark);
+  assert.deepEqual(await rows(id,201),{rows:[],more:false,bookmarks:[]});
+  for(const offset of [-1,0.5,202])await assert.rejects(rows(id,offset),PanelError);
+  for(const rowId of ['01','202'])await assert.rejects(act('bookmark',{id,rowId}),PanelError);
+  assert.doesNotMatch(JSON.stringify(await status()),/合成甲|合成乙|"(?:pid|target|worker|rows|marks)":/);
+  await assert.rejects(fixture().rows(id),PanelError);
+});
+
+test('large synthetic utterances paginate by text budget before the row limit',async()=>{
+  const {workers,start,sources,rows}=fixture();
+  const id=await start((await sources())[0].id);
+  for(let i=0;i<4;i++)workers[0].event(speech('字'.repeat(16000)));
+  const first=await rows(id);
+  assert.deepEqual(first.rows!.map(r=>r.id),['1','2','3']);
+  assert.equal(first.more,true);
+  const last=await rows(id,3);
+  assert.deepEqual(last.rows!.map(r=>r.id),['4']);
+  assert.equal(last.more,false);
+});
+
+test('startup failure rolls back; crash clears meters and ignores late events until deletion',async()=>{
+  const {flags,sources,start,status,workers,act,rows}=fixture();
+  flags.failLaunch=true;
+  await assert.rejects(start((await sources())[0].id),{message:'无法启动本地识别进程。'});
+  assert.deepEqual(await status(),[]);
+  flags.failLaunch=false;
+  const id=await start((await sources())[0].id);
+  const w=workers[0];
+  await assert.rejects(act('delete',{id}),PanelError);
+  w.event({kind:'state',state:'streaming'});
+  for(const channel of ['remote','mic'])w.event({kind:'level',channel,value:2});
+  assert.deepEqual((await status())[0].levels,{remote:1,mic:0});
+  w.event(speech('中断前'));
+  w.exit();
+  w.event(speech('迟到'));
+  w.event({kind:'state',state:'streaming'});
+  const [meeting]=await status();
+  assert.equal(meeting.state,'interrupted');
+  assert.match(meeting.notice!,/中断/);
+  assert.deepEqual(meeting.levels,{remote:0,mic:0});
+  assert.deepEqual((await rows(id)).rows!.map(r=>r.text),['中断前']);
+  await act('delete',{id});
+  await assert.rejects(rows(id),PanelError);
+});
+
+test('cancellation and unload during source recheck prevent late launches and dispose all live workers once',async()=>{
+  const {sources,start,workers,act,dispose}=fixture();
+  const [a,,b,c,d]=await sources();
+  await start(a.id);
+  await start(b.id);
+  const controller=new AbortController();
+  const pending=act('start',{sourceId:c.id,mic:false,title:'合成',consent:true},controller.signal);
+  controller.abort();
+  await assert.rejects(pending,/取消/);
+  const late=start(d.id);
+  dispose();
+  dispose();
+  await assert.rejects(late,/取消/);
+  await assert.rejects(act('status'),/取消/);
+  assert.deepEqual(workers.map(w=>w.disposed),[1,1]);
+});

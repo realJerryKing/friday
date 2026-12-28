@@ -1,4 +1,5 @@
 import { createManager } from './engine.js'
+import { localHost, PanelError } from './local.js'
 
 export const inject = ['commands', 'tools', 'connection']
 const actions = ['status','start','pause','resume','stop']
@@ -7,8 +8,9 @@ const description = '全局 Friday 会议中心（仅合成演练，不采集或
 
 export function apply(ctx) {
   const manager = createManager()
+  const local = localHost()
   let closed = false
-  ctx.effect(() => () => { closed = true; manager.dispose() })
+  ctx.effect(() => () => { closed = true; local.dispose(); manager.dispose() })
   function run(args, signal) {
     if (closed || signal.aborted) throw Error('Friday 演练请求已取消。')
     if (!args || !Object.hasOwn(args,'action') || !actions.includes(args.action) ||
@@ -23,9 +25,10 @@ export function apply(ctx) {
     if (peer?.principal?.kind !== 'owner' || peer.signal.aborted || signal.aborted)
       return {ok:false,error:{code:'forbidden',message:'Owner connection required',details:{}}}
     try {
+      if (endpoint === 'local') return {ok:true,value:await local.act(args,AbortSignal.any([signal,peer.signal]))}
       if (endpoint !== 'rehearsal') throw Error()
       return {ok:true,value:run(args,signal)}
-    } catch { return {ok:false,error:{code:'invalid-request',message:'Invalid Friday request',details:{}}} }
+    } catch (error) { return {ok:false,error:{code:'invalid-request',message:error instanceof PanelError?error.message:'Invalid Friday request',details:{}}} }
   })
   ctx.commands.register({name:'friday',description,input:{hint:'status | start|pause|resume|stop course|riscv|community'},recordInput:false,
     handler({rawInput,signal}) {
