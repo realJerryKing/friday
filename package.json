@@ -7,11 +7,16 @@
     "node": ">=24"
   },
   "scripts": {
+    "build:plugin": "node scripts/build-plugin.ts",
+    "check:plugin": "node scripts/build-plugin.ts --check",
     "demo": "node src/cli.ts replay examples/seminar.json",
     "test": "node --test test/*.test.ts"
   },
   "optionalDependencies": {
     "@earendil-works/pi-ai": "1.11.0",
     "sherpa-onnx-node": "2.0.4"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
   }
 }

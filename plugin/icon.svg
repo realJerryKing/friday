@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36">
+  <defs><linearGradient id="bubble" x2="1" y2="1"><stop stop-color="#13bca8"/><stop offset="1" stop-color="#3260cc"/></linearGradient></defs>
+  <path fill="url(#bubble)" d="M10 6h16a4 4 0 0 1 4 4v11a4 4 0 0 1-4 4h-9l-7 6v-6a4 4 0 0 1-4-4V10a4 4 0 0 1 4-4Z"/>
+  <path fill="none" stroke="white" stroke-width="2.3" stroke-linecap="round" d="M12 15v2m4-6v10m4-8v6m4-4v2"/>
+</svg>
