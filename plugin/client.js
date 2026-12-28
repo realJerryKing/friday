@@ -60,7 +60,7 @@ window.__ModuleLoader__.load({
       transcript: '发言原文', notes: '问题与回应线索', cite: '查看原文', reviewHint:'最近 200 条中的疑问与相关发言，仅按关键词关联，不代表已解决。',
       empty: '开始演练后，合成发言将按时间出现。', waiting: '等待发言…',
       hint: '出现关联线索后，点击时间可查看对应发言。', none: '本次演练暂无内容。',
-      local: '本地会议', demo: '文本演练', create: '新增会议', cancel: '取消', name: '会议名称', source: '应用音频', choose: '请选择目标应用', quiet: '当前无声',
+      recording: '采集', simulation: '演练', local: '本地会议', demo: '文本演练', create: '新增会议', cancel: '取消', name: '会议名称', source: '应用音频', choose: '请选择目标应用', quiet: '当前无声',
       mic: '麦克风', include: '同时转写我的默认麦克风', taken: '麦克风已由其他会议使用。', sample: '静默样本', trial: '用样本试转写',
       offline: '只处理离线样本，不采集应用或麦克风。', consent: '我已获得参会者同意，授权本次采集并在本机转写所选应用及其子进程的声音',
       plusMic: '和我的默认麦克风', capture: '开始本地转写', newHint: '请先自行入会。Friday 不会入会或发言。切换面板不会停止采集。',
@@ -74,6 +74,7 @@ window.__ModuleLoader__.load({
       syncError: '请求未确认，请刷新并核对会议状态。', retry: '重试', disconnected: '同步中断，采集可能仍在继续，请刷新核对。',
     }
     const en = {
+      recording: 'Live', simulation: 'Demo',
       reviewHint:'Questions and related remarks in the last 200 lines. Keyword overlap does not imply resolution.',
       brand: 'Friday', title: 'Meeting center', entry: 'Friday · Meeting center', back: 'Back to chat', open: 'Open workspace',
       privacy: 'Synthetic text only. No recording or connection to real meetings.', live: 'Playing', lines: 'Lines', links: 'Clues',
@@ -152,14 +153,17 @@ window.__ModuleLoader__.load({
     function Badge({ store, local, t, wide }) {
       const demo = React.useSyncExternalStore(store.subscribe, store.getSnapshot)
       const real = React.useSyncExternalStore(local.subscribe, local.getSnapshot)
-      const count = real.meetings.filter(inProgress).length + demo.meetings.filter(m => m.state === 'running').length
-      const error = real.error || demo.error
-      if (!count && !error) return null
-      const label = error ? t('failed') : `${t('active')} · ${count}`
-      const color = error ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-brand-primary)'
+      const live = real.meetings.filter(m => !m.rehearsal && inProgress(m))
+      const paused = live.filter(m => m.state === 'paused').length
+      const capture = live.length - paused
+      const simulated = real.meetings.filter(m => m.rehearsal && inProgress(m)).length + demo.meetings.filter(m => m.state === 'running').length
+      const error = real.error || (!live.length && demo.error)
+      if (!live.length && !simulated && !error) return null
+      const label = error ? t(real.error ? 'disconnected' : 'failed') : capture ? `${t('recording')} ${capture}` : paused ? `${t('paused')} ${paused}` : `${t('simulation')} ${simulated}`
+      const color = error || capture ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-brand-primary)'
       return h('span', { title: label, 'aria-label': label, role: 'img', style: wide
         ? { color, fontSize: 12, fontWeight: 600, padding: '0 6px', borderRadius: 9, background: `color-mix(in srgb,${color} 12%,transparent)` }
-        : { display: 'block', background: color, width: 7, height: 7, borderRadius: '50%' } }, wide ? error ? '!' : count : null)
+        : { display: 'block', background: color, width: 7, height: 7, borderRadius: '50%' } }, wide ? error ? '!' : label : null)
     }
     function clock(ms) {
       const seconds = Math.floor(ms / 1000)
@@ -435,7 +439,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'friday-row' }, metadata(meeting)),
           inProgress(meeting) && !error && h(Levels, { meeting, t }),
           h(Alert, { message: meeting.notice }),
-          h(Transcript, { key: meeting.id, meeting, local, t, act, busy, revision })) : h(React.Fragment, null,
+          h(Transcript, { key: meeting.id, meeting, local, t, act, busy: busy || error, revision })) : h(React.Fragment, null,
           h('nav', null, h('h1', { className: 'friday-grow' }, t('local')),
             !creating && button(t('demo'), switchMode, busy),
             !creating && button(`＋ ${t('create')}`, () => { create(true); show('') }, full || busy || syncing || error, 'friday-primary')),
@@ -493,7 +497,7 @@ window.__ModuleLoader__.load({
           name: 'conversation.composer.dock', id: 'friday', order: 5, label: () => t('entry'),
         }, () => h(React.Fragment, null, h('style', null, css),
           h('button', { type: 'button', className: 'friday-entry', title: t('entry'), onClick: () => ctx.layout.selectPanel('friday') },
-            h(Icon, { size: 15, active: true }), t('entry')))))
+            h(Icon, { size: 15, active: true }), t('entry'), h(Badge, { store, local, t, wide:true })))))
       },
     }
   },
