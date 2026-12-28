@@ -14,6 +14,9 @@ function isQuestion(text: string) {
   if (!question.test(text)) return false;
   // Mask only the declarative phrase: the same ASR row may contain a follow-up.
   const rest = text
+    // Indirect interrogatives after a reporting verb can be part of an answer.
+    // Keep direct requests (请解释…), negations and any subsequent question intact.
+    .replace(/(?:^|[，,。；;]|(?:我|我们|可以|建议|需要|已经|会|并|再|同时|负责))\s*(?:解释|说明|演示|展示|介绍)(?:一下|了)?\s*(?:为什么|如何|怎么|何时|是否)/gu, ' ')
     .replace(/我们?(?:已经|早就|都)?(?:知道|清楚|明白)(?:该|应该)?(?:怎么|如何|何时|谁|什么时候|为什么|是否)/gu, ' ')
     .replace(/(?:什么时候|何时|几时)(?=[^，,。！!；;\n]{0,16}[，,]?\s*(?:目前|暂时)?(?:还没有?|尚未|未)(?:确定|定|敲定|明确))/gu, ' ')
     .replace(/(?:谁|哪[个天里]|怎么|(?<!为)什么(?:时候)?)都(?:可以|行|一样)/gu, ' ');

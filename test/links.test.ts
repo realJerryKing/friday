@@ -8,6 +8,15 @@ const say = (atMs: number, text: string, revision = 1) => ({ ...ref(atMs, revisi
   id: `${atMs}-${revision}`, speaker: '甲', text });
 const view = (events: unknown[]) => replay({ title: '模拟', agenda: ['甲', '乙'], events }).shared;
 
+test('indirect explanations can answer a question without hiding a direct follow-up',()=>{
+  const rows=['答辩需要展示什么','答辩可以修改代码，解释为什么选择边界条件。',
+    '我会演示如何运行测试','同时说明 是否通过检查','请解释为什么选择这个条件',
+    '我会解释为什么选它，谁负责测试','说明如何复现？','我不明白为什么失败'];
+  const found=links(view(rows.map((text,i)=>say(i,text))));
+  assert.deepEqual(found.map(item=>item.question.atMs),[0,4,5,6,7]);
+  assert.deepEqual(found[0].response,ref(1));
+});
+
 test('links cite the first strictly later matching statement, never another question', () => {
   const { rows, gaps } = view([say(0, 'API 正常。'), say(1, 'API 什么时候上线？'),
     { ...say(1, 'API 已通过测试。'), segment: 'parallel', id: 'parallel' },
