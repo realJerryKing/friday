@@ -223,24 +223,58 @@ var dialogue = [
   ["学生代表", "现场演示建议五分钟，另外预留三分钟给同学提问。"]
 ];
 var step = 5e3;
-var fresh = () => session({ title: "课程项目评审 · 合成演练", agenda: ["答辩方案"] });
+var course = { id: "course", title: "课程项目评审 · 合成演练", topic: "答辩方案", dialogue };
+var scripts = [
+  course,
+  { id: "riscv", title: "RISC-V 开发板联调 · 合成演练", topic: "开发板验证", dialogue: [
+    ["硬件工程师", "开发板上电后如何检查串口输出？"],
+    ["固件工程师", "串口输出先看启动日志，再核对波特率。"],
+    ["测试工程师", "中断测试需要覆盖哪些外设？"],
+    ["固件工程师", "中断测试先覆盖定时器和按键。"],
+    ["硬件工程师", "功耗数据要在什么时候采集？"],
+    ["测试工程师", "功耗数据分别在空闲和满载时采集。"]
+  ] },
+  { id: "community", title: "社区读书会筹备 · 合成演练", topic: "活动分工", dialogue: [
+    ["组织者", "读书会的场地能容纳多少人？"],
+    ["志愿者", "图书馆二楼的场地能容纳三十人。"],
+    ["领读人", "报名通道何时关闭？"],
+    ["组织者", "报名通道周五晚上八点关闭。"],
+    ["志愿者", "分组讨论要准备什么材料？"],
+    ["领读人", "分组讨论每桌准备一套问题卡和便签。"]
+  ] }
+];
 function createEngine(now = () => performance.now()) {
+  const engine = playback(course);
+  return { act: (action) => engine.act(action, now()), dispose: engine.dispose };
+}
+function createManager(now = () => performance.now()) {
+  const engines = scripts.map((script) => ({ id: script.id, title: script.title, engine: playback(script) }));
+  function act(action, id) {
+    if ((id !== void 0 || action !== "status") && !engines.some((m) => m.id === id)) throw Error("Unknown rehearsal id");
+    const t = now();
+    return { meetings: engines.map((m) => ({ id: m.id, title: m.title, ...m.engine.act(m.id === id ? action : "status", t) })) };
+  }
+  return { act, dispose() {
+    for (const m of engines) m.engine.dispose();
+  } };
+}
+function playback({ title, topic, dialogue: dialogue2 }) {
+  const fresh = () => session({ title, agenda: [topic] });
   let core = fresh(), cursor = 0, elapsedMs = 0, origin = 0, disposed = false;
   let state = "idle";
   function advance(t) {
     if (state !== "running") return;
-    elapsedMs = Math.min(step * dialogue.length, Math.max(elapsedMs, Math.floor(t - origin)));
-    while (cursor < dialogue.length && cursor * step <= elapsedMs) {
-      const [speaker, text] = dialogue[cursor];
+    elapsedMs = Math.min(step * dialogue2.length, Math.max(elapsedMs, Math.floor(t - origin)));
+    while (cursor < dialogue2.length && cursor * step <= elapsedMs) {
+      const [speaker, text] = dialogue2[cursor];
       const id = `s${cursor + 1}`;
       core.accept({ type: "speech", id, segment: id, revision: 1, atMs: cursor * step, speaker, text });
       cursor++;
     }
-    if (elapsedMs === step * dialogue.length) state = "ended";
+    if (elapsedMs === step * dialogue2.length) state = "ended";
   }
-  function act(action) {
+  function act(action, t) {
     if (disposed) throw Error("Disposed");
-    const t = now();
     advance(t);
     switch (action) {
       case "start":
@@ -283,5 +317,6 @@ function createEngine(now = () => performance.now()) {
   } };
 }
 export {
-  createEngine
+  createEngine,
+  createManager
 };
