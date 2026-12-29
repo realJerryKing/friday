@@ -293,7 +293,7 @@ function intervention(plan) {
       if (kind === "stages" && angles.length === 1) kind = angles[0][0];
       let ids = [prior.id, row.id];
       if (kind === "repeat") {
-        const prev = trail.view(now);
+        const prev = trail.find(prior.id, now);
         if (prev?.ids[0] === prior.id) {
           if (prev.phase === "supported" || prev.phase === "acknowledged") return clear();
           if (prev.phase === "reply" || prev.phase === "disputed") {
@@ -330,11 +330,10 @@ function intervention(plan) {
       anchors.set(key, { row: candidate, seen: now });
     }
   }
-  const trail = responseTrail(term);
+  const trail = parallelResponses(term);
   return { push(row, now) {
     push(row, now);
-    if (!plan?.topics.length || term) trail.push(row, now);
-    const after = trail.view(now);
+    const after = !plan?.topics.length || term ? trail.push(row, now) : void 0;
     if (after && after.phase !== "asked") {
       if (after.phase === "supported" || after.phase === "acknowledged") recent = recent.filter((r) => r.id !== after.ids[0]);
       for (const [key, a] of anchors) if (a.row.id === after.ids[0]) anchors.delete(key);
@@ -378,6 +377,53 @@ function reasoningWindow() {
 var concepts = [["读研", "研究生", "考研", "读硕士"], ["就业", "求职", "找工作", "招聘"], ["项目经验", "实践机会", "工程实践", "项目经历"], ["人工智能", "大模型", "ai"], ["芯片验证", "硬件验证", "芯片测试"], ["本科生", "大学生", "本科阶段"]];
 var norm = (s) => s.normalize("NFKC").toLowerCase();
 var contains = (s, k) => k === "ai" ? /(?:^|[^a-z0-9])ai(?![a-z0-9])/.test(s) : s.includes(k);
+function parallelResponses(term) {
+  const tracks = /* @__PURE__ */ new Map();
+  let latest = "";
+  function push(row, now) {
+    const s = norm(row.text.trim());
+    if (/更正|撤回|收回|纠正|说错|改口|作废|不算数|刚才.{0,10}有误|换个话题|下一题|下一个议题/.test(s)) {
+      tracks.clear();
+      latest = "";
+      return;
+    }
+    for (const [key2, t] of tracks) {
+      const v = t.view(now);
+      if (!v || Number(row.id) - Number(v.ids[0]) > 8) tracks.delete(key2);
+    }
+    const subjects = concepts.filter((g) => g.some((k) => contains(s, k)));
+    const question2 = reasoningRole(s) === "question";
+    if (subjects.length > 1) {
+      if (question2) latest = "";
+      return;
+    }
+    const key = term || subjects[0]?.[0] || (question2 ? "" : latest);
+    if (question2) {
+      latest = "";
+      if (!key || !coverage([row], key).count) return;
+      latest = key;
+      tracks.set(key, responseTrail(key));
+    }
+    const track = tracks.get(key);
+    if (!track) return;
+    track.push(row, now);
+    return track.view(now);
+  }
+  function find(id, now) {
+    for (const t of tracks.values()) {
+      const v = t.view(now);
+      if (v?.ids[0] === id) return v;
+    }
+  }
+  return { push, find, view: (now) => tracks.get(latest)?.view(now) };
+}
+function questionKey(s) {
+  const q = s.replace(/^(?:我再问一下|再问一次|请问|那么|所以)[, ]?/, "").replace(/[?。!]+$/u, "").replace(/\s/gu, "");
+  if (/^(?:(?:读研|读硕士|读研究生)(?:值得吗|值不值得|是否值得)|值不值得(?:读研|读硕士|读研究生))$/.test(q)) return "grad:value";
+  if (/^(?:读研|读硕士|读研究生)(?:如何|怎么)(?:选|选择)方向$/.test(q)) return "grad:direction";
+  if (/^(?:找工作|求职)(?:如何|怎么)准备$/.test(q)) return "job:prepare";
+  return q;
+}
 function discussionClues(rows, term, afterPause) {
   const key = norm(term.trim());
   const clues = [];
@@ -394,7 +440,7 @@ function discussionClues(rows, term, afterPause) {
       continue;
     }
     if (/[?]|如何|能否|为什么|怎么办|怎么做|吗$/.test(s)) {
-      const q = s.replace(/^(?:我再问一下|再问一次|请问|那么|所以)[, ]?/, "").replace(/[\p{P}\s]/gu, "");
+      const q = questionKey(s);
       if (q.length < 4) continue;
       const prior = questions.get(q);
       if (prior) repeat = [prior, row];

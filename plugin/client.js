@@ -497,6 +497,13 @@
   var concepts = [["读研", "研究生", "考研", "读硕士"], ["就业", "求职", "找工作", "招聘"], ["项目经验", "实践机会", "工程实践", "项目经历"], ["人工智能", "大模型", "ai"], ["芯片验证", "硬件验证", "芯片测试"], ["本科生", "大学生", "本科阶段"]];
   var norm = (s) => s.normalize("NFKC").toLowerCase();
   var contains = (s, k) => k === "ai" ? /(?:^|[^a-z0-9])ai(?![a-z0-9])/.test(s) : s.includes(k);
+  function questionKey(s) {
+    const q = s.replace(/^(?:我再问一下|再问一次|请问|那么|所以)[, ]?/, "").replace(/[?。!]+$/u, "").replace(/\s/gu, "");
+    if (/^(?:(?:读研|读硕士|读研究生)(?:值得吗|值不值得|是否值得)|值不值得(?:读研|读硕士|读研究生))$/.test(q)) return "grad:value";
+    if (/^(?:读研|读硕士|读研究生)(?:如何|怎么)(?:选|选择)方向$/.test(q)) return "grad:direction";
+    if (/^(?:找工作|求职)(?:如何|怎么)准备$/.test(q)) return "job:prepare";
+    return q;
+  }
   function discussionClues(rows, term, afterPause) {
     const key = norm(term.trim());
     const clues = [];
@@ -513,7 +520,7 @@
         continue;
       }
       if (/[?]|如何|能否|为什么|怎么办|怎么做|吗$/.test(s)) {
-        const q = s.replace(/^(?:我再问一下|再问一次|请问|那么|所以)[, ]?/, "").replace(/[\p{P}\s]/gu, "");
+        const q = questionKey(s);
         if (q.length < 4) continue;
         const prior = questions.get(q);
         if (prior) repeat = [prior, row];

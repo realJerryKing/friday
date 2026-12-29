@@ -78,7 +78,7 @@ export function intervention(plan?:{goal:string;topics:{title:string;keyword?:st
       if(kind==='stages'&&angles.length===1)kind=angles[0][0];
       let ids=[prior.id,row.id];
       if(kind==='repeat'){
-        const prev=trail.view(now);
+        const prev=trail.find(prior.id,now);
         if(prev?.ids[0]===prior.id){
           if(prev.phase==='supported'||prev.phase==='acknowledged')return clear();
           if(prev.phase==='reply'||prev.phase==='disputed'){
@@ -111,12 +111,11 @@ export function intervention(plan?:{goal:string;topics:{title:string;keyword?:st
       /^(如果|假如|对于|针对|当|在).{2,36}[，, ]/.test(s)?`p${topic}`:'';
     if(key){anchors.delete(key);anchors.set(key,{row:candidate,seen:now});}
   }
-  const trail=responseTrail(term);
+  const trail=parallelResponses(term);
   return {push(row:Row,now:number){
     // Compare a repeated question with the previous trail before replacing it.
     push(row,now);
-    if(!plan?.topics.length||term)trail.push(row,now);
-    const after=trail.view(now);
+    const after=(!plan?.topics.length||term)?trail.push(row,now):undefined;
     if(after&&after.phase!=='asked'){
       if(after.phase==='supported'||after.phase==='acknowledged')recent=recent.filter(r=>r.id!==after.ids[0]);
       for(const [key,a] of anchors)if(a.row.id===after.ids[0])anchors.delete(key);
@@ -190,6 +189,48 @@ export function participation(rows:readonly Row[],labels:ReadonlyMap<string,stri
 const concepts=[['读研','研究生','考研','读硕士'],['就业','求职','找工作','招聘'],['项目经验','实践机会','工程实践','项目经历'],['人工智能','大模型','ai'],['芯片验证','硬件验证','芯片测试'],['本科生','大学生','本科阶段']];
 const norm=(s:string)=>s.normalize('NFKC').toLowerCase();
 const contains=(s:string,k:string)=>k==='ai'?/(?:^|[^a-z0-9])ai(?![a-z0-9])/.test(s):s.includes(k);
+// One short trail per known subject. Only the newest question is visible in status.
+function parallelResponses(term?:string){
+  const tracks=new Map<string,ReturnType<typeof responseTrail>>();
+  let latest='';
+  function push(row:Row,now:number){
+    const s=norm(row.text.trim());
+    if(/更正|撤回|收回|纠正|说错|改口|作废|不算数|刚才.{0,10}有误|换个话题|下一题|下一个议题/.test(s)){
+      tracks.clear();latest='';return;
+    }
+    for(const [key,t] of tracks){
+      const v=t.view(now);
+      if(!v||Number(row.id)-Number(v.ids[0])>8)tracks.delete(key);
+    }
+    const subjects=concepts.filter(g=>g.some(k=>contains(s,k)));
+    const question=reasoningRole(s)==='question';
+    if(subjects.length>1){if(question)latest='';return;}
+    const key=term||subjects[0]?.[0]||(question?'':latest);
+    if(question){
+      latest='';
+      if(!key||!coverage([row],key).count)return;
+      latest=key;tracks.set(key,responseTrail(key));
+    }
+    const track=tracks.get(key);
+    if(!track)return;
+    track.push(row,now);
+    return track.view(now);
+  }
+  function find(id:string,now:number){
+    for(const t of tracks.values()){
+      const v=t.view(now);if(v?.ids[0]===id)return v;
+    }
+  }
+  return {push,find,view:(now:number)=>tracks.get(latest)?.view(now)};
+}
+// Full templates only: qualifiers, negations and comparisons must survive matching.
+function questionKey(s:string){
+  const q=s.replace(/^(?:我再问一下|再问一次|请问|那么|所以)[, ]?/,'').replace(/[?。!]+$/u,'').replace(/\s/gu,'');
+  if(/^(?:(?:读研|读硕士|读研究生)(?:值得吗|值不值得|是否值得)|值不值得(?:读研|读硕士|读研究生))$/.test(q))return 'grad:value';
+  if(/^(?:读研|读硕士|读研究生)(?:如何|怎么)(?:选|选择)方向$/.test(q))return 'grad:direction';
+  if(/^(?:找工作|求职)(?:如何|怎么)准备$/.test(q))return 'job:prepare';
+  return q;
+}
 type Clue={kind:'premise'|'repeat'|'branch';refs:Row[]};
 export function discussionClues(rows:readonly Row[],term:string,afterPause:number){
   const key=norm(term.trim());
@@ -207,7 +248,7 @@ export function discussionClues(rows:readonly Row[],term:string,afterPause:numbe
       continue;
     }
     if(/[?]|如何|能否|为什么|怎么办|怎么做|吗$/.test(s)){
-      const q=s.replace(/^(?:我再问一下|再问一次|请问|那么|所以)[, ]?/,'').replace(/[\p{P}\s]/gu,'');
+      const q=questionKey(s);
       if(q.length<4)continue;
       const prior=questions.get(q);
       if(prior)repeat=[prior,row];

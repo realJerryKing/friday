@@ -151,6 +151,34 @@ test('return to a discussion: only explicit, current, uncorrected evidence is re
   }
 });
 
+test('interleaved questions: route distinct subjects and restrict paraphrases',async t=>{
+  const grad='读研值得吗？',job='找工作如何准备？';
+  const cases:[string[],string,string][]=[
+    [[grad,job,'我建议读研','我认为求职要提前','值不值得读硕士？'],'basis','1,3,5'],
+    [[grad,job,'我建议读研','我认为求职要提前','求职怎么准备？'],'basis','2,4,5'],
+    [[grad,job,'我反对读研','读研究生是否值得？'],'contrast','1,3,4'],
+    [[grad,job,'例如读研时可以做实验','读硕士值得吗？'],'',''],
+    [['读研如何选方向？',job,'读硕士怎么选择方向？'],'repeat','1,3'],
+    [[grad,job,'我建议读研或求职','读研值不值得？'],'repeat','1,4'],
+    [[grad,job,'更正，刚才说错了','读研值不值得？'],'',''],
+    [[grad,'在职读研值得吗？'],'',''],[[grad,'读研不值得吗？'],'',''],
+    [[grad,'考研值得吗？'],'',''],[[grad,'读研怎么选方向？'],'',''],
+    [[grad,'“读硕士值得吗？”'],'',''],
+  ];
+  for(const [lines,kind,refs] of cases){
+    const f=fixture();t.after(f.dispose);
+    await f.act('rehearse',{title:'合成',mic:false});const emit=f.workers[0].event;
+    emit({kind:'state',state:'streaming'});
+    for(const [i,text] of lines.entries()){
+      emit(speech(text));const m=(await f.status())[0];assert.equal(m.reads,0);
+      assert.equal(m.prompt?.kind??'',i===lines.length-1?kind:'',lines.join());
+      assert.equal(m.prompt?.ids.join(',')??'',i===lines.length-1?refs:'',lines.join());
+    }
+    emit(speech('撤回前面的说法'));const m=(await f.status())[0];
+    assert.equal(m.prompt,undefined);assert.equal(m.response,undefined);
+  }
+});
+
 test('response decisions: score waiting, evidence, disagreement and withdrawal on repeated questions',async t=>{
   const cases:[string[],string,string][]=[
     [[], 'repeat','1,2'],
