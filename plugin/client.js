@@ -60,7 +60,7 @@ window.__ModuleLoader__.load({
           clearTimeout(timeout)
           if (!closed && request === pending) {
             pending = null
-            const next = local ? watching && snapshot.meetings.some(inProgress) ? [500] : [] :
+            const next = local ? !watching ? [] : snapshot.meetings.some(inProgress) ? [500] : snapshot.meetings.some(m=>m.granted) ? [2000] : [] :
               snapshot.meetings.flatMap(m => m.state === 'running' ? [m.nextMs + 50] : [])
             timer = setTimeout(run, snapshot.error ? 10000 : Math.min(4000, ...next))
           }
@@ -76,9 +76,12 @@ window.__ModuleLoader__.load({
     function inProgress(m) { return !['ended', 'interrupted'].includes(m.state) }
 
     const zh = {
+      citations:'最近引用',jumpId:'发言编号',jump:'定位',invalidId:'未找到此编号，请核对已同步的发言。',
+      grant:'允许本对话读取',revoke:'撤销授权',approved:'已授权',denied:'未授权',usage:'读取次数',characters:'摘录字符（非 Token）',
+      disclosure:'允许当前对话的 Agent 按需读取本场转写（含后续发言）。摘录可能发送给所选模型并保留在聊天记录中。撤销只阻止新的读取。请确认已有分享许可。',
       chatFailed:'会议仍可在此管理。对话未能打开，请刷新并重试，不要重复启动采集。', autoChat:'开始后将用会议名称创建独立对话。转写不会自动发给 Agent。',
       missingMeeting:'此对话没有可用的会议记录。记录可能已移除或服务已重启。', meetingChat:'打开会议对话',
-      privateNote:'转写仅在本机内存中，不会自动发送给 Agent。关闭此页不停止会议。',
+      privateNote:'关闭此页不停止会议，也不撤销授权。已读取的摘录可能保留在对话中。',
       sampleProgress:'样本读取进度', level:'实时音量', activeSession:'音频会话活跃', sourceHelp:'先打开会议客户端，再刷新应用列表。优先选音频会话活跃的应用。应用选项包含其子进程，不区分同一应用内的会议或通知。',
       brand: 'Friday', title: '会议中心', entry: 'Friday · 会议中心', back: '返回对话', open: '进入工作台',
       privacy: '仅回放合成文本，不录音、不连接真实会议。', live: '演练中', lines: '发言', links: '线索',
@@ -102,9 +105,12 @@ window.__ModuleLoader__.load({
       syncError: '请求未确认，请刷新并核对会议状态。', retry: '重试', disconnected: '同步中断，采集可能仍在继续，请刷新核对。',
     }
     const en = {
+      citations:'Recent citations',jumpId:'Line number',jump:'Jump',invalidId:'Line not found. Check synced lines.',
+      grant:'Allow this chat to read',revoke:'Revoke access',approved:'Allowed',denied:'Off',usage:'Reads',characters:'Excerpt characters (not tokens)',
+      disclosure:'Allow this chat’s agent to request excerpts of this meeting, including future speech. Excerpts may reach the selected model and remain in chat history. Revoking only stops new reads. Confirm permission to share first.',
       chatFailed:'Manage this meeting here. Refresh and retry opening the chat without restarting capture.', autoChat:'A separate chat will use the meeting title. No transcript is sent to the agent automatically.',
       missingMeeting:'No meeting available for this chat. The record may have been removed or the service restarted.', meetingChat:'Open meeting chat',
-      privateNote:'Transcripts stay in local memory and are not sent to the agent automatically. Closing this tab does not stop the meeting.',
+      privateNote:'Closing this tab does not stop the meeting or revoke access. Retrieved excerpts may remain in chat.',
       sampleProgress:'Sample input progress', level:'Live volume', activeSession:'Active audio session', sourceHelp:'Open the meeting client and refresh. Prefer an active audio session. Child processes and in-app notifications may be included.',
       recording: 'Live', simulation: 'Demo',
       reviewHint:'Questions and related remarks in the last 200 lines. Keyword overlap does not imply resolution.',
@@ -330,6 +336,7 @@ window.__ModuleLoader__.load({
       const [failure, fail] = useState('')
       const [retry, reload] = useState(0)
       const [query, search] = useState('')
+      const [jumpId, setJumpId] = useState('')
       const [pairs, setPairs] = useState([])
       const [reviewing, review] = useState(false)
       const [marked, onlyMarked] = useState(false)
@@ -393,6 +400,17 @@ window.__ModuleLoader__.load({
       }
       const loading = !data.loaded || rows.length < count
       const blocked = loading || !rows.length || !!failure || busy || data.revision !== revision
+      function rowFor(key) {
+        const row = rows[Number(key) - 1]
+        return row && row.id === key ? row : null
+      }
+      function jump(key) {
+        const row = rowFor(key)
+        if (!row) return report(t('invalidId'))
+        report(''); setJumpId(key); search(''); onlyMarked(false); turn(Math.ceil(Number(key) / 80))
+        requestAnimationFrame(() => list.current?.querySelector(`[data-row="${row.id}"]`)?.scrollIntoView({ block: 'center' }))
+      }
+      const citations = (meeting.citations ?? []).filter(rowFor)
       return h('section', { style: { marginTop: 14 } },
         h('div', { className: 'friday-row' }, h('strong', null, t('transcript')), h('small', { className: 'friday-grow' }, `${matches.length} / ${rows.length}`),
           button(t('copy'), () => transfer(true), blocked), button(t('download'), () => transfer(false), blocked),
@@ -401,12 +419,17 @@ window.__ModuleLoader__.load({
           onChange: e => { search(e.target.value); turn(e.target.value ? 1 : null) } }),
           check(t('marked'), marked, value => { onlyMarked(value); turn(value ? 1 : null) }),
           check(t('follow'), page == null, value => turn(value ? null : current))),
+        h('form', { className: 'friday-row', onSubmit: e => { e.preventDefault(); jump(jumpId.trim()) } },
+          h('input', { inputMode: 'numeric', value: jumpId, placeholder: t('jumpId'), 'aria-label': t('jumpId'),
+            onChange: e => { setJumpId(e.target.value); report('') } }),
+          h('button', { type: 'submit', disabled: loading }, t('jump'))),
+        citations.length > 0 && h('div', { className: 'friday-row' }, h('small', null, t('citations')),
+          citations.map(key => h('button', { key, type: 'button', className: 'friday-cite', onClick: () => jump(key) }, `#${key}`))),
         h('details',{onToggle:e=>review(e.currentTarget.open)},h('summary',null,t('notes')),
           h('small',null,t('reviewHint')),pairs.length ? pairs.map(pair=>h('article',{key:pair.question},
             [pair.question,pair.response].map(key=>{
-              const row=rows[Number(key)-1]
-              return row && h('div',{key},button(clock(row.atMs),()=>{search('');onlyMarked(false);turn(Math.ceil(Number(key)/80));
-                requestAnimationFrame(()=>list.current?.querySelector(`[data-row="${row.id}"]`)?.scrollIntoView({block:'center'}))},false,'friday-cite'),row.text)
+              const row = rowFor(key)
+              return row && h('div',{key},button(clock(row.atMs),()=>jump(key),false,'friday-cite'),row.text)
             }))) : h('small',null,t('none'))),
         feedback && h('small', { role: 'status' }, feedback),
         failure ? h('div', null, h(Alert, { message: failure }), button(t('retry'), () => reload(n => n + 1))) : loading && h('progress', { 'aria-label': t('loading') }),
@@ -414,11 +437,25 @@ window.__ModuleLoader__.load({
           const node = e.currentTarget
           if (page == null && node.scrollHeight - node.scrollTop - node.clientHeight > 32) turn(current)
         } }, visible.length ? visible.map(row => h('article', { key: row.id, 'data-row':row.id, 'data-current': marks.has(row.id) ? '' : undefined },
-          h('small', null, h('span', null, h('time', null, clock(row.atMs)), ' · ', row.speaker),
+          h('small', null, h('span', null, `#${row.id} · `, h('time', null, clock(row.atMs)), ' · ', row.speaker),
             button(marks.has(row.id) ? `★ ${t('unmark')}` : `☆ ${t('mark')}`, () => act({ action: 'bookmark', id, rowId: row.id }), busy, 'friday-cite')), row.text)) :
           !loading && h('article', null, h('small', null, t(rows.length ? 'noMatch' : inProgress(meeting) ? 'waiting' : 'emptyLocal')))),
         pages > 1 && h('div', { className: 'friday-row' }, button(t('older'), () => turn(current - 1), current === 1), `${current} / ${pages}`,
           button(t('newer'), () => turn(current + 1), current === pages), button(t('latest'), () => turn(null), page == null)))
+    }
+    function AgentAccess({ meeting, act, busy, error, t }) {
+      const [confirming, confirm] = useState(false)
+      const set = enabled => {
+        confirm(false)
+        return act({action:'permission',id:meeting.id,sessionId:meeting.sessionId,enabled})
+      }
+      return h('section',null,
+        h('div',{className:'friday-row'}, h('strong',null,'Agent · ',t(meeting.granted?'approved':'denied')),
+          meeting.granted ? button(t('revoke'),()=>set(false),busy,'friday-danger') :
+            !confirming && button(t('grant'),()=>confirm(true),busy||error||meeting.reads>=30)),
+        confirming && !meeting.granted && h('div',{className:'friday-row'},h('small',null,t('disclosure')),
+          button(t('cancel'),()=>confirm(false)),button(t('grant'),()=>set(true),busy||error,'friday-primary')),
+        h('small',null,`${t('usage')} ${meeting.reads}/30 · ${t('characters')} ${meeting.chars}`))
     }
     function LocalCenter({ ctx, local, t, switchMode, pinned }) {
       const { meetings, busy: syncing, error } = React.useSyncExternalStore(local.subscribe, local.getSnapshot)
@@ -491,6 +528,7 @@ window.__ModuleLoader__.load({
           meeting.rehearsal && Number.isFinite(meeting.progress) && h('label',{className:'friday-row'},t('sampleProgress'),h('progress',{max:1,value:meeting.progress}),`${Math.floor(meeting.progress*100)}%`),
           inProgress(meeting) && !error && h(Levels, { meeting, t }),
           h(Alert, { message: meeting.notice }),
+          meeting.sessionId && (pinned || meeting.granted) && h(AgentAccess,{key:`access-${meeting.id}`,meeting,act,busy,error,t}),
           h(Transcript, { key: meeting.id, meeting, local, t, act, busy: busy || error, revision })) : pinned ?
           h('p', {role:'status'}, t(syncing ? 'loading' : 'missingMeeting')) : h(React.Fragment, null,
           h('nav', null, h('h1', { className: 'friday-grow' }, t('local')),

@@ -3,8 +3,8 @@ import test from 'node:test'
 import {apply} from '../plugin/index.js'
 
 function mount(t: import('node:test').TestContext) {
-  let command,tool,rpc,unload
-  apply({commands:{register(d){command=d}},tools:{register(d){tool=d}},
+  let command,tool,rpc,unload,evidence
+  apply({commands:{register(d){command=d}},tools:{register(d){if(d.name==='friday_evidence')evidence=d;else tool=d}},
     connection:{rpc:{handle(path,fn){assert.equal(path,'/friday');rpc=fn}}},
     effect(setup){unload=setup()}})
   t.after(()=>unload())
@@ -12,8 +12,17 @@ function mount(t: import('node:test').TestContext) {
   const ui=(action,id?,kind='owner')=>rpc('rehearsal',{action,id},signal,{principal:{kind},signal})
   const call=(args)=>tool.execute(args,{agent:{id:'a'},signal})
   const slash=(rawInput)=>command.handler({rawInput,agent:{id:'b'},signal})
-  return {ui,call,slash,unload,tool}
+  return {ui,call,slash,unload,tool,evidence}
 }
+
+test('evidence rejects missing identity, delegated agents and unbound sessions',async t=>{
+  const {evidence}=mount(t)
+  const signal=new AbortController().signal
+  const call=agent=>evidence.execute({action:'recent'},{agent,signal})
+  for(const agent of [undefined,{id:'a'},{id:'a',session:{header:{delegationDepth:1}},options:{subagentDepth:0}},
+    {id:'a',session:{header:{}},options:{subagentDepth:1}}])await assert.rejects(call(agent),/主对话/)
+  await assert.rejects(call({id:'a',session:{header:{}},options:{}}),/无读取权限/)
+})
 
 test('one Host shares three isolated rehearsals between sessions, tools and owner panel',async t=>{
   const {ui,call,slash,tool}=mount(t)

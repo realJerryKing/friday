@@ -27,10 +27,38 @@ function fixture(){
   const status=async()=>(await act('status')).meetings!;
   const rows=async(id:string,offset=0)=>act('rows',{id,offset});
   const start=async(sourceId:string,mic=false)=>(await act('start',{title:'合成会议',mic,sourceId,consent:true})).id!;
-  return {act,sources,status,rows,start,targets,workers,flags,dispose:center.dispose};
+  return {act,sources,status,rows,start,targets,workers,flags,dispose:center.dispose,query:center.query};
 }
 
 const speech=(text:string,speaker='应用音频',atMs=0)=>({kind:'upsert',row:{text,speaker,atMs}});
+
+test('only the granted bound session can read evidence; no argument can select a meeting',async()=>{
+  const {act,query,status,workers,dispose}=fixture();
+  const signal=new AbortController().signal;
+  const read=(session:unknown)=>query(session,{action:'recent'},signal);
+  const make=async(sessionId:string)=>{
+    const {id}=await act('rehearse',{mic:false,title:'测试'});
+    await act('bind',{id,sessionId});return id;
+  };
+  const a=await make('A'),b=await make('B');
+  workers[0].event(speech('甲会议'));workers[1].event(speech('乙会议'));
+  const permit=(enabled:boolean)=>act('permission',{id:a,sessionId:'A',enabled});
+  assert.throws(()=>read('A'),PanelError);
+  await assert.rejects(act('permission',{id:b,sessionId:'A',enabled:true}),PanelError);
+  await permit(true);
+  for(const s of [null,undefined,'B','C',''])assert.throws(()=>read(s),PanelError);
+  assert.throws(()=>query('A',{action:'recent',id:b},signal));
+  assert.throws(()=>query('A',{action:'recent'},AbortSignal.abort()));
+  assert.equal(query('A',{action:'line',lineId:'1'},signal).items[0].text,'甲会议');
+  assert.deepEqual((await status()).find(m=>m.id===a)?.citations,['1']);
+  await permit(false);assert.throws(()=>read('A'),PanelError);
+  await permit(true);workers[0].exit();
+  for(let i=1;i<30;i++)assert.equal(read('A').readsRemaining,29-i);
+  assert.throws(()=>read('A'),PanelError);
+  await permit(false);await assert.rejects(permit(true),PanelError);
+  await act('delete',{id:a});assert.throws(()=>read('A'),PanelError);
+  dispose();assert.throws(()=>read('B'),PanelError);
+});
 
 test('session links are exclusive, idempotent and independent of worker lifetime',async()=>{
   const {act,status,workers}=fixture();

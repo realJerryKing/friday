@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {links} from './links.ts';
+import {evidence} from './panel-evidence.ts';
 import type {launch} from './supervisor.ts';
 import type {listSources} from './sources.ts';
 import type {preflight} from '../scripts/preflight.ts';
@@ -7,6 +8,7 @@ import type {preflight} from '../scripts/preflight.ts';
 type Source=Awaited<ReturnType<typeof listSources>>[number];
 type Row={id:string;text:string;speaker:string;atMs:number};
 type Entry={id:string;sessionId?:string;title:string;mic:boolean;source:string;rehearsal:boolean;startedAt:number;endedAt?:number;
+  granted:boolean;reads:number;chars:number;citations:string[];
   state:'connecting'|'streaming'|'paused'|'stopping'|'ended'|'interrupted';notice?:string;
   progress?:number;rows:Row[];marks:Set<string>;epochs:number[];target?:Source;worker?:ReturnType<typeof launch>;levels:{remote:number;mic:number}};
 export class PanelError extends Error {}
@@ -72,6 +74,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
         if(other.target&&overlap(target,other.target))reject('音源进程树重叠，请选择独立应用。');
       }
       const m:Entry={id:randomUUID(),title:title.trim(),mic,source:target?.name??'离线样本',target,rehearsal,
+        granted:false,reads:0,chars:0,citations:[],
         startedAt:Date.now(),state:'connecting',rows:[],epochs:[],marks:new Set(),levels:{remote:0,mic:0}};
       let normal=false,chars=0;
       entries.set(m.id,m);
@@ -117,6 +120,14 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
       m.sessionId=session;
       return {id:m.id};
     }
+    if(action==='permission'){
+      exact('id','sessionId','enabled');
+      if(!m.sessionId||m.sessionId!==args.sessionId||typeof args.enabled!=='boolean')reject();
+      if(args.enabled && m.reads>=30)reject('本场读取次数已用完。');
+      m.granted=args.enabled;
+      if(!m.granted)m.citations=[];
+      return {};
+    }
     if(action==='review'){
       exact('id');
       const from=Math.max(0,m.rows.length-200);
@@ -150,5 +161,17 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
     else if(action!=='pause'||m.state!=='streaming')reject('当前状态不允许该操作。');
     m.worker.send(action);return {};
   }
-  return {act,dispose(){closed=true;for(const m of entries.values())m.worker?.dispose();entries.clear();choices.clear();}};
+  // Session identity comes from the tool runtime, never from model arguments.
+  function query(sessionId:unknown,args:Record<string,unknown>,signal:AbortSignal){
+    if(closed||signal.aborted||typeof sessionId!=='string'||!sessionId)reject('当前对话无读取权限。');
+    const m=[...entries.values()].find(entry=>entry.sessionId===sessionId);
+    if(!m?.granted)reject('当前对话无读取权限。请在对应 Friday 右栏确认授权。');
+    if(m.reads>=30)reject('本场读取次数已用完。');
+    const result=evidence(m.rows,m.marks,m.epochs,args);
+    m.reads++;
+    m.chars+=result.items.reduce((sum,row)=>sum+row.text.length,0);
+    m.citations=result.items.map(row=>row.id);
+    return {...result,readsRemaining:30-m.reads,interrupted:m.state==='interrupted',hasPauses:m.epochs.length>0};
+  }
+  return {act,query,dispose(){closed=true;for(const m of entries.values())m.worker?.dispose();entries.clear();choices.clear();}};
 }

@@ -98,6 +98,108 @@ function links({ rows, gaps }) {
   return result;
 }
 
+// src/panel-evidence.ts
+var words2 = new Intl.Segmenter("zh", { granularity: "word" });
+function invalid() {
+  throw new Error("无效的摘录查询参数。");
+}
+function integer(value, max) {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > max) invalid();
+  return value;
+}
+function search(query) {
+  if (typeof query !== "string" || query.length > 100 || !query.trim()) invalid();
+  const phrase = query.trim().normalize("NFKC").toLowerCase();
+  const keys = termKeys(phrase);
+  const terms = /* @__PURE__ */ new Set();
+  for (const { segment, isWordLike } of words2.segment(phrase)) {
+    if (isWordLike && segment.length > 1 && !keys.some((key) => key.includes(segment))) terms.add(segment);
+  }
+  return (row) => {
+    const text = row.text.normalize("NFKC").toLowerCase();
+    const found = keys.length ? termKeys(text) : [];
+    const matches = keys.filter((key) => found.includes(key)).length;
+    if (keys.length && !matches) return 0;
+    let score = matches * 3 + (text.includes(phrase) ? 1 : 0);
+    for (const term of terms) if (text.includes(term)) score++;
+    return score;
+  };
+}
+function clock(ms) {
+  const s = Math.floor(ms / 1e3);
+  return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map((n) => String(n).padStart(2, "0")).join(":");
+}
+function evidence(rows, marks, epochs, args) {
+  if (!args || typeof args !== "object" || Array.isArray(args) || !Object.hasOwn(args, "action")) invalid();
+  const { action } = args;
+  if (Reflect.ownKeys(args).some((k) => k !== "action" && k !== "limit" && !(action === "line" && k === "lineId") && !(action === "recent" && k === "minutes") && !(action === "search" && k === "query"))) invalid();
+  const limit = Object.hasOwn(args, "limit") ? integer(args.limit, 12) : 8;
+  const replies = /* @__PURE__ */ new Map();
+  let candidates = rows;
+  let score;
+  let truncated = false;
+  switch (action) {
+    case "line": {
+      const id = args.lineId;
+      if (typeof id !== "string" || !/^[1-9][0-9]{0,8}$/.test(id)) invalid();
+      candidates = rows.slice(Number(id) - 1, Number(id));
+      score = (r) => Number(r.id === id);
+      break;
+    }
+    case "recent": {
+      const minutes = Object.hasOwn(args, "minutes") ? integer(args.minutes, 60) : 5;
+      const since = rows.reduce((ms, r) => Math.max(ms, r.atMs), 0) - minutes * 6e4;
+      score = (r) => Number(r.atMs >= since);
+      break;
+    }
+    case "marked":
+      score = (r) => Number(marks.has(r.id));
+      break;
+    case "search":
+      score = search(Object.hasOwn(args, "query") ? args.query : void 0);
+      break;
+    case "questions": {
+      const from = Math.max(0, rows.length - 200);
+      let epoch = 0;
+      const window = rows.slice(from).map((r, i) => {
+        while (epoch < epochs.length && epochs[epoch] <= from + i) epoch++;
+        return { ...r, segment: r.id, revision: 1, topic: String(epoch) };
+      }).sort((a, b) => a.atMs - b.atMs);
+      const questions = links({ rows: window, gaps: [] });
+      const ids = new Set(questions.map((q) => q.question.segment));
+      for (const q of questions) if (q.response) replies.set(q.question.segment, q.response.segment);
+      candidates = window;
+      score = (r) => Number(ids.has(r.id));
+      truncated = from > 0;
+      if (!truncated && questions.length === 8) {
+        const first = window.findIndex((r) => ids.has(r.id));
+        truncated = links({ rows: window.slice(0, first), gaps: [] }).length > 0;
+      }
+      break;
+    }
+    default:
+      invalid();
+  }
+  const ranked = candidates.map((row) => ({ row, score: score(row) })).filter((hit) => hit.score > 0).sort((a, b) => b.score - a.score || b.row.atMs - a.row.atMs);
+  const items = [];
+  let remaining = 3e3;
+  for (const { row } of ranked) {
+    if (items.length === limit || !remaining) {
+      truncated = true;
+      break;
+    }
+    const text = row.text.slice(0, Math.min(500, remaining)).replace(/[\uD800-\uDBFF]$/, "");
+    if (text.length < row.text.length) truncated = true;
+    if (!text) break;
+    remaining -= text.length;
+    const item = { id: row.id, time: clock(row.atMs), speaker: row.speaker, text };
+    const response = replies.get(row.id);
+    if (response) item.responseId = response;
+    items.push(item);
+  }
+  return { items, truncated };
+}
+
 // src/local-center.ts
 var PanelError = class extends Error {
 };
@@ -217,6 +319,10 @@ function companion(deps) {
         source: target?.name ?? "离线样本",
         target,
         rehearsal,
+        granted: false,
+        reads: 0,
+        chars: 0,
+        citations: [],
         startedAt: Date.now(),
         state: "connecting",
         rows: [],
@@ -244,6 +350,14 @@ function companion(deps) {
         reject("会议或对话已绑定，请刷新后重试。");
       m.sessionId = session;
       return { id: m.id };
+    }
+    if (action === "permission") {
+      exact("id", "sessionId", "enabled");
+      if (!m.sessionId || m.sessionId !== args.sessionId || typeof args.enabled !== "boolean") reject();
+      if (args.enabled && m.reads >= 30) reject("本场读取次数已用完。");
+      m.granted = args.enabled;
+      if (!m.granted) m.citations = [];
+      return {};
     }
     if (action === "review") {
       exact("id");
@@ -284,7 +398,18 @@ function companion(deps) {
     m.worker.send(action);
     return {};
   }
-  return { act, dispose() {
+  function query(sessionId, args, signal) {
+    if (closed || signal.aborted || typeof sessionId !== "string" || !sessionId) reject("当前对话无读取权限。");
+    const m = [...entries.values()].find((entry) => entry.sessionId === sessionId);
+    if (!m?.granted) reject("当前对话无读取权限。请在对应 Friday 右栏确认授权。");
+    if (m.reads >= 30) reject("本场读取次数已用完。");
+    const result = evidence(m.rows, m.marks, m.epochs, args);
+    m.reads++;
+    m.chars += result.items.reduce((sum, row) => sum + row.text.length, 0);
+    m.citations = result.items.map((row) => row.id);
+    return { ...result, readsRemaining: 30 - m.reads, interrupted: m.state === "interrupted", hasPauses: m.epochs.length > 0 };
+  }
+  return { act, query, dispose() {
     closed = true;
     for (const m of entries.values()) m.worker?.dispose();
     entries.clear();
@@ -298,20 +423,20 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 var binary = fileURLToPath(new URL("../.local/Sources.exe", import.meta.url));
 var validId = (id) => typeof id === "number" && Number.isInteger(id) && id > 0 && id <= 2147483647;
-var invalid = () => Error("音频会话信息无效，请刷新。");
+var invalid2 = () => Error("音频会话信息无效，请刷新。");
 function parseSources(text) {
   let rows;
   try {
     rows = JSON.parse(text);
   } catch {
-    throw invalid();
+    throw invalid2();
   }
-  if (!Array.isArray(rows)) throw invalid();
+  if (!Array.isArray(rows)) throw invalid2();
   const ids = /* @__PURE__ */ new Set();
   const sources = [];
   for (const row of rows) {
     const { pid, started, name, active, ancestors } = row ?? {};
-    if (!validId(pid) || ids.has(pid) || typeof started !== "string" || !/^[1-9]\d{16,17}$/.test(started) || typeof name !== "string" || !name.trim() || name.length > 259 || /[\\/:*?"<>|\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name) || typeof active !== "boolean" || !Array.isArray(ancestors) || !ancestors.every(validId) || (/* @__PURE__ */ new Set([pid, ...ancestors])).size !== ancestors.length + 1) throw invalid();
+    if (!validId(pid) || ids.has(pid) || typeof started !== "string" || !/^[1-9]\d{16,17}$/.test(started) || typeof name !== "string" || !name.trim() || name.length > 259 || /[\\/:*?"<>|\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name) || typeof active !== "boolean" || !Array.isArray(ancestors) || !ancestors.every(validId) || (/* @__PURE__ */ new Set([pid, ...ancestors])).size !== ancestors.length + 1) throw invalid2();
     ids.add(pid);
     sources.push({ pid, started, name, active, ancestors });
   }
