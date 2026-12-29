@@ -201,7 +201,13 @@ function evidence(rows, marks, epochs, args) {
 }
 
 // src/facilitate.ts
-function intervention() {
+function intervention(plan) {
+  const focus = plan?.topics.find((t) => !t.done && t.title.trim());
+  const term = focus?.keyword?.trim() || focus?.title.trim();
+  const minutes2 = plan?.topics.reduce((sum, t) => sum + t.budget, 0) ?? 0;
+  const goal = plan?.goal ?? "";
+  const angles = [["criteria", /评价机制|评价偏差|筛选标准|招聘公平/], ["partnership", /校企合作|产教融合/], ["practice", /学习方向|培养能力|学生成长/]].filter(([, pattern2]) => pattern2.test(goal));
+  let elapsed = 0;
   let recent = [], cue, last = -Infinity;
   function clear() {
     recent = [];
@@ -213,6 +219,8 @@ function intervention() {
   }
   function push(row, now) {
     current(now);
+    elapsed = Math.max(elapsed, row.atMs);
+    if (plan?.topics.length && !term || minutes2 > 0 && elapsed >= (minutes2 - 2) * 6e4) return clear();
     const s = row.text.trim();
     if (/更正|撤回|说错|收回|纠正|已经回答|解释一下|换个话题|下一题|分别是|两个阶段|不同阶段|我明白了|这个问题解决了|并不矛盾|区别在于|我补充|因为/.test(s)) return clear();
     if (cue) {
@@ -222,6 +230,8 @@ function intervention() {
     if (now - last < 6e4 || s.length > 300) return;
     recent = recent.filter((r) => row.atMs >= r.atMs && row.atMs - r.atMs <= 12e4).slice(-7);
     function offer(kind, prior) {
+      if (term && !coverage([prior, row], term).count && !(kind === "stages" && /招聘|初筛|录用|求职/.test(term))) return;
+      if (kind === "stages" && angles.length === 1) kind = angles[0][0];
       cue = { kind, ids: [prior.id, row.id], expires: now + 45e3 };
       last = now;
       recent = [];
@@ -231,9 +241,9 @@ function intervention() {
     const assertive = (t) => !/[?？]|是否|并非|不|没|假如|吗|比如|不是|分别/.test(t);
     for (const prior of [...recent].reverse()) {
       if (assertive(s) && assertive(prior.text) && (hiring.test(prior.text) && screening.test(s) || screening.test(prior.text) && hiring.test(s))) return offer("stages", prior);
-      const term = concepts.find((g) => g.some((k) => contains(norm(s), k)) && g.some((k) => contains(norm(prior.text), k)))?.[0];
-      if (!term) continue;
-      const hit = discussionClues([prior, row], term, 0).find((c) => c.kind !== "branch");
+      const term2 = concepts.find((g) => g.some((k) => contains(norm(s), k)) && g.some((k) => contains(norm(prior.text), k)))?.[0];
+      if (!term2) continue;
+      const hit = discussionClues([prior, row], term2, 0).find((c) => c.kind !== "branch");
       if (hit && hit.kind !== "branch") return offer(hit.kind, prior);
     }
     recent.push(row);
@@ -506,6 +516,7 @@ function companion(deps) {
       m.saveError = false;
       m.plan = void 0;
       m.brief = void 0;
+      prompts.delete(m);
       m.actions = void 0;
       m.actionVersion = randomUUID();
     }
@@ -599,7 +610,7 @@ function companion(deps) {
           reasoning(m2).push(row);
           m2.rows.push(row);
           if (m2.state === "streaming") {
-            const coach = prompts.get(m2) ?? intervention();
+            const coach = prompts.get(m2) ?? intervention(m2.plan);
             prompts.set(m2, coach);
             coach.push(row, Date.now());
           }
@@ -794,6 +805,7 @@ function companion(deps) {
         m.plan = old;
         reject("本机保存失败。");
       }
+      prompts.delete(m);
       m.brief = void 0;
       return { version: next.version };
     }

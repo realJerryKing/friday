@@ -1,8 +1,14 @@
 import {parseAgenda} from '../vendor/live-meeting/agenda.mjs';
 type Row={id:string;text:string;atMs:number};
 // Single private prompt, keyed by source lines. No transcript in the output.
-export function intervention(){
-  type Cue={kind:'stages'|'premise'|'repeat';ids:string[];expires:number};
+export function intervention(plan?:{goal:string;topics:{title:string;keyword?:string;done?:boolean;budget:number}[]}){
+  type Cue={kind:'stages'|'premise'|'repeat'|'criteria'|'partnership'|'practice';ids:string[];expires:number};
+  const focus=plan?.topics.find(t=>!t.done&&t.title.trim());
+  const term=focus?.keyword?.trim()||focus?.title.trim();
+  const minutes=plan?.topics.reduce((sum,t)=>sum+t.budget,0)??0;
+  const goal=plan?.goal??'';
+  const angles=([['criteria',/评价机制|评价偏差|筛选标准|招聘公平/],['partnership',/校企合作|产教融合/],['practice',/学习方向|培养能力|学生成长/]] as const).filter(([,pattern])=>pattern.test(goal));
+  let elapsed=0;
   let recent:Row[]=[],cue:Cue|undefined,last=-Infinity;
   function clear(){recent=[];cue=undefined;}
   function current(now:number){
@@ -11,6 +17,8 @@ export function intervention(){
   }
   function push(row:Row,now:number){
     current(now);
+    elapsed=Math.max(elapsed,row.atMs);
+    if((plan?.topics.length&&!term)||(minutes>0&&elapsed>=(minutes-2)*60000))return clear();
     const s=row.text.trim();
     if(/更正|撤回|说错|收回|纠正|已经回答|解释一下|换个话题|下一题|分别是|两个阶段|不同阶段|我明白了|这个问题解决了|并不矛盾|区别在于|我补充|因为/.test(s))return clear();
     if(cue){
@@ -21,6 +29,8 @@ export function intervention(){
     if(now-last<60000||s.length>300)return;
     recent=recent.filter(r=>row.atMs>=r.atMs&&row.atMs-r.atMs<=120000).slice(-7);
     function offer(kind:Cue['kind'],prior:Row){
+      if(term&&!coverage([prior,row],term).count&&!(kind==='stages'&&/招聘|初筛|录用|求职/.test(term)))return;
+      if(kind==='stages'&&angles.length===1)kind=angles[0][0];
       cue={kind,ids:[prior.id,row.id],expires:now+45000};last=now;recent=[];
     }
     const hiring=/(招聘|招人|录用|面试).{0,16}(看重|主要看|更看|优先看|重视).{0,8}(项目|作品)/;

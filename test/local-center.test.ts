@@ -89,6 +89,41 @@ test('private live prompt retracts, expires, respects pauses, and does not grant
   t.mock.timers.tick(45000);assert.equal((await view()).prompt,undefined);
 });
 
+test('score host decisions after every synthetic utterance through companion status',async t=>{
+  const score={opportunities:0,correct:0,waits:0,intrusions:0,withdrawals:0,stale:0,wrongRefs:0};
+  for(const [goal,title,expected,atMs=1000,done=false] of [
+    ['学生成长','招聘','practice'],['评价机制','招聘','criteria'],['校企合作','招聘','partnership'],
+    ['招聘公平与校企合作','招聘','stages'],['评价机制','读研',null],['学生成长','招聘',null,180000],
+    ['校企合作','招聘',null,1000,true],['职业探索','招聘','stages'],
+  ] as const){
+    const f=fixture({load:()=>[],save(){},remove(){}});t.after(f.dispose);
+    const {id}=await f.act('rehearse',{title:'合成',mic:false});
+    const emit=f.workers[0].event;
+    emit({kind:'state',state:'streaming'});
+    await f.act('persist',{id,enabled:true});
+    const plan={goal,topics:[{title,budget:5,done}],version:1};
+    await f.act('savePlan',{id,plan});
+    const lines=['录用主要看项目经验','初筛优先考虑院校','这是两个阶段，我解释一下'];
+    for(const [i,line] of lines.entries()){
+      emit(speech(line,'应用音频',i?atMs+i-1:0));
+      const [status]=await f.status();assert.equal(status.reads,0);
+      const p=status.prompt;
+      if(i===1&&expected){
+        score.opportunities++;if(p?.kind===expected)score.correct++;
+        if(p?.ids.join(',')!=='1,2')score.wrongRefs++;
+      }else if(i===2&&expected){score.withdrawals++;if(p)score.stale++;}
+      else {score.waits++;if(p)score.intrusions++;}
+    }
+    await f.act('savePlan',{id,plan:{...plan,version:2,goal:'评价机制',topics:[{title:'招聘',budget:15}]}});
+    emit(speech(lines[0],'应用音频',atMs+2));emit(speech(lines[1],'应用音频',atMs+3));
+    assert.equal((await f.status())[0].prompt?.kind,'criteria');
+    await f.act('savePlan',{id,plan:{...plan,version:3}});
+    assert.equal((await f.status())[0].prompt,undefined);
+  }
+  t.diagnostic(JSON.stringify(score));
+  assert.deepEqual(score,{opportunities:5,correct:5,waits:14,intrusions:0,withdrawals:5,stale:0,wrongRefs:0});
+});
+
 test('prepared reasoning survives window rollover after consent and excludes pre-pause lines',async t=>{
   const f=fixture({load:()=>[],save(){},remove(){}});t.after(f.dispose);
   const {id}=await f.act('rehearse',{title:'合成',mic:false});

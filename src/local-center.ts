@@ -124,7 +124,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
   function forget(m:Entry){
     if(m.saved){
       try{store!.remove(m.id);}catch{reject('未能移除本机副本。请检查存储权限。');}
-      cancel(m);m.saved=false;m.saveError=false;m.plan=undefined;m.brief=undefined;
+      cancel(m);m.saved=false;m.saveError=false;m.plan=undefined;m.brief=undefined;prompts.delete(m);
       m.actions=undefined;m.actionVersion=randomUUID();
     }
     for(const other of entries.values())if(other.historyId===m.id)unlink(other);
@@ -216,7 +216,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
           reasoning(m).push(row);
           m.rows.push(row);
           if(m.state==='streaming'){
-            const coach=prompts.get(m)??intervention();prompts.set(m,coach);coach.push(row,Date.now());
+            const coach=prompts.get(m)??intervention(m.plan);prompts.set(m,coach);coach.push(row,Date.now());
           }
           schedule(m);
         }else if(e.kind==='recovery'&&typeof e.notice==='string')m.notice=e.notice;
@@ -322,6 +322,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
       if(!m.saved||!store||next.version!==(m.plan?.version??0)+1)reject('请先保存本场会议，或重新读取最新议程。');
       const old=m.plan;m.plan=next;flush(m);
       if(m.saveError){m.plan=old;reject('本机保存失败。');}
+      prompts.delete(m);
       m.brief=undefined;
       return {version:next.version};
     }

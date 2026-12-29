@@ -708,8 +708,8 @@ window.__ModuleLoader__.load({
       }
       const citations = (meeting.citations ?? []).filter(rowFor)
       const prompt=meeting.prompt
-      const hints=cn?{stages:'初筛和录用可能是不同环节。能举个例子，什么样的项目能让候选人通过简历初筛？',premise:'如果把前提换成一样的条件，两种建议还会不同吗？',repeat:'这个问题又出现了。刚才的回应里，哪一点还需要一个具体例子？'}:
-        {stages:'Screening and hiring may differ. What project would help an applicant pass the first screen?',premise:'Would these recommendations differ under the same assumptions?',repeat:'This question came up again. What still needs an example?'}
+      const hints=cn?{criteria:'如果两份项目经历相当，学校不同会怎样影响初筛？能说说判断依据吗？',partnership:'学校和企业能否一起设计一个项目，让初筛时就能看出学生的工程能力？',practice:'如果学生只有一个学期准备，最值得练哪项能力？怎样在简历上展示出来？',stages:'初筛和录用可能是不同环节。能举个例子，什么样的项目能让候选人通过简历初筛？',premise:'如果把前提换成一样的条件，两种建议还会不同吗？',repeat:'这个问题又出现了。刚才的回应里，哪一点还需要一个具体例子？'}:
+        {criteria:'With comparable projects, how would school background affect screening, and why?',partnership:'Could employers and schools design a project that demonstrates engineering skills at screening?',practice:'With one term to prepare, what skill should a student practise and show on a CV?',stages:'Screening and hiring may differ. What project would help an applicant pass the first screen?',premise:'Would these recommendations differ under the same assumptions?',repeat:'This question came up again. What still needs an example?'}
       return h('section', { style: { marginTop: 14 } },
         !blocked&&prompt&&prompt.expires>Date.now()&&prompt.ids.every(rowFor)&&h('article',null,
           h('small',null,cn?'本地追问建议 · 请核对上下文':'Local suggestion · check context'),
