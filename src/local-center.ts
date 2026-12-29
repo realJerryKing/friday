@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {links} from './links.ts';
 import {evidence} from './panel-evidence.ts';
+import {coverage} from './facilitate.ts';
 import {minutes} from './panel-minutes.ts';
 import type {archive} from './archive.ts';
 import type {launch} from './supervisor.ts';
@@ -9,6 +10,8 @@ import type {preflight} from '../scripts/preflight.ts';
 
 type Source=Awaited<ReturnType<typeof listSources>>[number];
 type Row={id:string;text:string;speaker:string;atMs:number};
+type Brief={ticket:string;topic:number;through:number;expires:number;epoch:number;state:string;
+  packet?:ReturnType<typeof evidence>;card?:{finding:string;question:string;quotes:{id:string;text:string}[];feedback?:'used'|'dismissed'}};
 type Plan={goal:string;topics:{title:string;keyword?:string;done?:boolean;budget:number}[];version:number};
 function validatePlan(value:unknown):Plan{
   const {goal,topics,version}=(value??{}) as Plan;
@@ -22,7 +25,7 @@ function validatePlan(value:unknown):Plan{
 }
 type Entry={id:string;sessionId?:string;title:string;mic:boolean;source:string;rehearsal:boolean;startedAt:number;endedAt?:number;
   plan?:Plan;saved:boolean;saveError:boolean;restored:boolean;historyId?:string;shared?:Set<string>;
-  granted:boolean;reads:number;chars:number;citations:string[];
+  brief?:Brief;granted:boolean;reads:number;chars:number;citations:string[];
   state:'connecting'|'streaming'|'paused'|'stopping'|'ended'|'interrupted';notice?:string;
   progress?:number;rows:Row[];marks:Set<string>;epochs:number[];target?:Source;worker?:ReturnType<typeof launch>;levels:{remote:number;mic:number}};
 export class PanelError extends Error {}
@@ -81,10 +84,15 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
     if(m.saved&&!pending.has(m.id))pending.set(m.id,setTimeout(()=>flush(m),2500).unref());
   }
   function unlink(m:Entry){m.historyId=undefined;m.shared=undefined;}
+  function active(m:Entry){
+    const b=m.brief;
+    if(b&&(!m.granted||!m.plan||b.expires<=Date.now()||m.epochs.length!==b.epoch||m.state!==b.state))m.brief=undefined;
+    return m.brief;
+  }
   function forget(m:Entry){
     if(m.saved){
       try{store!.remove(m.id);}catch{reject('未能移除本机副本。请检查存储权限。');}
-      cancel(m);m.saved=false;m.saveError=false;m.plan=undefined;
+      cancel(m);m.saved=false;m.saveError=false;m.plan=undefined;m.brief=undefined;
     }
     for(const other of entries.values())if(other.historyId===m.id)unlink(other);
   }
@@ -99,7 +107,12 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
     const exact=(...keys:string[])=>{if(Object.keys(args).some(k=>k!=='action'&&!keys.includes(k)))reject();};
     if(action==='status'){
       exact();
-      return {archiveError,meetings:Array.from(entries.values(),({rows,marks,epochs,target,worker,levels,shared,plan,...info})=>({...info,levels:{...levels},markCount:marks.size,sharedCount:shared?.size??0,count:rows.length})).reverse()};
+      return {archiveError,meetings:Array.from(entries.values(),entry=>{
+        const b=active(entry);
+        const {rows,marks,epochs,target,worker,levels,shared,plan,brief,...info}=entry;
+        return {...info,briefState:b?.card?b.card.feedback??'ready':b?.packet?'read':b?'waiting':'',
+          levels:{...levels},markCount:marks.size,sharedCount:shared?.size??0,count:rows.length};
+      }).reverse()};
     }
     if(action==='sources'){
       exact();
@@ -197,7 +210,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
       if(!m.sessionId||m.sessionId!==args.sessionId||typeof args.enabled!=='boolean')reject();
       if(args.enabled && m.reads>=30)reject('本场读取次数已用完。');
       m.granted=args.enabled;
-      if(!m.granted){m.citations=[];unlink(m);}
+      if(!m.granted){m.citations=[];m.brief=undefined;unlink(m);}
       return {};
     }
     if(action==='persist'){
@@ -210,11 +223,35 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
       return {};
     }
     if(action==='readPlan'){exact('id');return {plan:m.plan?structuredClone(m.plan):null};}
+    if(action==='authorizeTopic'){
+      exact('id','sessionId','version','topic');
+      const index=args.topic;
+      if(!m.granted||!m.sessionId||args.sessionId!==m.sessionId||!m.plan||args.version!==m.plan.version||
+        typeof index!=='number'||!Number.isInteger(index)||!m.plan.topics[index]?.title.trim()||m.reads>=30||!m.rows.length||
+        !['streaming','ended','interrupted'].includes(m.state))reject('请确认授权、发言和最新议程。');
+      if(active(m))reject('已有有效主持卡，请先清除或等待到期。');
+      if(m.epochs.at(-1)===m.rows.length)reject('恢复后尚无新发言。');
+      m.brief={topic:index,ticket:randomUUID(),through:m.rows.length,expires:Date.now()+300000,epoch:m.epochs.length,state:m.state};
+      return {};
+    }
+    if(action==='strategyView'||action==='strategyFeedback'){
+      const b=active(m);
+      if(!m.granted||!m.sessionId||args.sessionId!==m.sessionId)reject();
+      if(action==='strategyFeedback'){
+        exact('id','sessionId','ticket','feedback');
+        if(!b||args.ticket!==b.ticket)reject();
+        if(args.feedback==='clear'){m.brief=undefined;return {};}
+        if(!b.card||b.card.feedback||!(args.feedback==='used'||args.feedback==='dismissed'))reject();
+        b.card.feedback=args.feedback;
+      }else exact('id','sessionId');
+      return {view:b?structuredClone({ticket:b.ticket,topic:m.plan!.topics[b.topic].title,through:b.through,expires:b.expires,card:b.card}):null};
+    }
     if(action==='savePlan'){
       exact('id','plan');const next=validatePlan(args.plan);
       if(!m.saved||!store||next.version!==(m.plan?.version??0)+1)reject('请先保存本场会议，或重新读取最新议程。');
       const old=m.plan;m.plan=next;flush(m);
       if(m.saveError){m.plan=old;reject('本机保存失败。');}
+      m.brief=undefined;
       return {version:next.version};
     }
     if(action==='minutes'){exact('id');return {items:minutes(m.rows,m.epochs)};}
@@ -268,7 +305,40 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
     if(closed||signal.aborted||typeof sessionId!=='string'||!sessionId)reject('当前对话无读取权限。');
     const m=[...entries.values()].find(entry=>entry.sessionId===sessionId);
     if(!m?.granted)reject('当前对话无读取权限。请在对应 Friday 右栏确认授权。');
+    const b=active(m);
+    if(args?.action==='suggest'){
+      if(!b?.packet||b.card||b.ticket!==args.ticket||Object.keys(args).some(k=>!['action','ticket','finding','question','quotes'].includes(k)))reject();
+      const {finding,question,quotes}=args;
+      const clean=(s:unknown,n:number):s is string=>typeof s==='string'&&!!s.trim()&&s.length<=n&&!/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(s);
+      if(!clean(finding,300)||!clean(question,180)||!Array.isArray(quotes)||!quotes.length||quotes.length>3)reject();
+      const seen=new Set<string>();
+      const checked=Array.from(quotes,q=>{
+        const {id,text}=q??{};
+        const row=b.packet!.items.find(r=>r.id===id);
+        if(!row||seen.has(id)||!clean(text,120)||text.trim().length<Math.min(4,row.text.trim().length)||!row.text.includes(text))reject('请逐字引用本次 strategy 返回的不同发言。');
+        seen.add(id);return {id,text};
+      });
+      b.card={finding,question,quotes:checked};b.packet=undefined;
+      return {items:[],scope:'submitted',through:b.through,newLines:m.rows.length-b.through};
+    }
     if(m.reads>=30)reject('本场读取次数已用完。');
+    if(args?.action==='strategy'){
+      if(!b||b.packet||b.card||!m.plan||Object.keys(args).length!==1)reject('请在右栏重新授权单个议题。');
+      const topic=m.plan.topics[b.topic];
+      const start=Math.max(m.epochs.at(-1)??0,b.through-200);
+      const rows=m.rows.slice(start,b.through);
+      const {hits}=coverage(rows,topic.keyword?.trim()||topic.title);
+      const selected=new Set([...hits,...rows.slice(-5)].map(r=>r.id));
+      const packet=evidence(rows,selected,[],{action:'marked'});
+      if(!packet.items.length)reject('当前连续片段没有证据。');
+      packet.truncated ||= packet.items.length<b.through;
+      b.packet=packet;m.reads++;m.citations=packet.items.map(r=>r.id);
+      m.chars+=packet.items.reduce((sum,r)=>sum+r.text.length,0);
+      flush(m);if(m.saveError){m.granted=false;m.brief=undefined;unlink(m);reject('读取计数保存失败，已撤销授权。');}
+      return {...structuredClone(packet),scope:'strategy',ticket:b.ticket,goal:m.plan.goal,topic:topic.title,through:b.through,
+        related:m.citations.filter(id=>hits.some(r=>r.id===id)),hasPauses:!!m.epochs.length,interrupted:m.state==='interrupted',readsRemaining:30-m.reads,
+        guidance:'目标和议题仅为背景。related 是词组线索，其余是近期上下文。区分观点、分歧、未知与决定，不推断身份。证据不足时不提交。'};
+    }
     const history=args?.action==='history';
     const source=history?entries.get(m.historyId??''):m;
     if(!source||(history&&(!source.saved||!m.shared?.size||Object.keys(args).some(k=>k!=='action'&&k!=='limit'))))reject('没有可读取的历史标记。');
@@ -276,7 +346,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
     m.reads++;
     m.chars+=result.items.reduce((sum,row)=>sum+row.text.length,0);
     m.citations=history?[]:result.items.map(row=>row.id);
-    if(m.saved){flush(m);if(m.saveError){m.granted=false;unlink(m);reject('读取计数保存失败，已撤销授权。');}}
+    if(m.saved){flush(m);if(m.saveError){m.granted=false;m.brief=undefined;unlink(m);reject('读取计数保存失败，已撤销授权。');}}
     return {...result,scope:history?'history':'current',readsRemaining:30-m.reads,interrupted:source.state==='interrupted',hasPauses:source.epochs.length>0};
   }
   return {act,query,dispose(){closed=true;for(const m of entries.values()){if(pending.has(m.id))flush(m);m.worker?.dispose();}entries.clear();choices.clear();}};

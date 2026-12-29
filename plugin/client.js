@@ -1345,7 +1345,66 @@
           hits.map((r) => h("div", { key: r.id }, button(`#${r.id} ${clock(r.atMs)}`, () => jump(r.id), false, "friday-cite"), r.text.slice(0, 120)))
         );
       }
-      function Transcript({ meeting, local, t, act, busy, revision }) {
+      function Strategy({ meeting, local, t, act, busy, jump }) {
+        const cn = t("title") === "会议中心", [plan, setPlan] = useState(null), [index, pick] = useState(0);
+        const [view, show] = useState(null), [error, fail] = useState(false), [nonce, retry] = useState(0);
+        const { id, sessionId, briefState } = meeting;
+        useEffect(() => {
+          const req = new AbortController(), signal = AbortSignal.any([req.signal, AbortSignal.timeout(8e3)]);
+          fail(false);
+          show(null);
+          setPlan(null);
+          pick(0);
+          Promise.all([local.call({ action: "readPlan", id }, signal), local.call({ action: "strategyView", id, sessionId }, signal)]).then(([p, v]) => {
+            if (!req.signal.aborted) {
+              setPlan(p.plan);
+              show(v.view);
+            }
+          }).catch(() => {
+            if (!req.signal.aborted) fail(true);
+          });
+          return () => req.abort();
+        }, [id, sessionId, briefState, nonce]);
+        const card = view?.card, topic = plan?.topics[index], refresh = () => retry((n) => n + 1);
+        const feedback = (value) => act({ action: "strategyFeedback", id, sessionId, ticket: view.ticket, feedback: value }).then(refresh);
+        return h(
+          "article",
+          null,
+          h("div", { className: "friday-row" }, h("strong", null, cn ? "Agent 主持卡" : "Agent facilitation"), button(cn ? "刷新已存议程" : "Reload saved plan", refresh, busy)),
+          error && h(Alert, { message: t("syncError") }),
+          !view && !plan?.topics.length && h("small", null, cn ? "请先保存议程，再刷新。" : "Save an agenda and reload."),
+          !view && !!plan?.topics.length && h(
+            React.Fragment,
+            null,
+            h(
+              "select",
+              { "aria-label": cn ? "共享议题" : "Shared topic", value: index, onChange: (e) => pick(Number(e.target.value)), style: { maxWidth: "100%" } },
+              plan.topics.map((x, i) => h("option", { key: i, value: i }, `${i + 1}. ${x.title}`))
+            ),
+            h("p", null, cn ? "将共享目标：" : "Goal to share: ", plan.goal || "—"),
+            h("small", null, cn ? "仅向绑定对话开放一次已存目标、所选标题和本场摘录。5 分钟有效。读取后可能进入模型和对话历史，无法撤回。" : "One read of saved goal, selected title and excerpts for the linked chat within 5 min. Model and chat history cannot be recalled."),
+            button(cn ? "授权本议题一次" : "Allow once", () => act({ action: "authorizeTopic", id, sessionId, version: plan.version, topic: index }).then(refresh), busy || !topic?.title.trim() || !meeting.count || meeting.reads >= 30 || !["streaming", "ended", "interrupted"].includes(meeting.state))
+          ),
+          view && h(
+            React.Fragment,
+            null,
+            h("p", null, view.topic, ` · #${view.through} · +${Math.max(0, meeting.count - view.through)} `, cn ? "条新发言未分析" : "new lines excluded"),
+            !card && h("p", { role: "status" }, briefState === "read" ? cn ? "摘录已读取。证据不足时不会生成卡片。" : "Read. Insufficient evidence may result in no card." : cn ? "在绑定对话里说「请生成本场主持卡」。" : "Ask the linked chat to generate a facilitation card."),
+            card && h(
+              React.Fragment,
+              null,
+              h("small", null, cn ? "模型推断，仅核验引文字面" : "Inference · only literal quotes verified"),
+              h("p", null, card.finding),
+              card.quotes.map((q) => h("div", { key: q.id }, button("#" + q.id, () => jump(q.id), false, "friday-cite"), q.text)),
+              h("p", null, h("strong", null, card.question)),
+              card.feedback ? h("small", null, card.feedback === "used" ? cn ? "已采纳" : "Used" : cn ? "已略过" : "Skipped") : h("div", { className: "friday-row" }, button(cn ? "采纳" : "Use", () => feedback("used"), busy), button(cn ? "略过" : "Skip", () => feedback("dismissed"), busy))
+            ),
+            h("small", null, new Date(view.expires).toLocaleTimeString(), cn ? " 到期 · 仅本地标记" : " expires · local feedback only"),
+            button(cn ? "清除本卡与议题授权" : "Clear card & topic access", () => feedback("clear"), busy)
+          )
+        );
+      }
+      function Transcript({ meeting, local, t, act, busy, revision, pinned }) {
         const { id, count } = meeting;
         const [data, setData] = useState({ rows: [], marks: /* @__PURE__ */ new Set(), loaded: false, revision: -1 });
         const [failure, fail] = useState("");
@@ -1465,6 +1524,7 @@
           "section",
           { style: { marginTop: 14 } },
           h(Plan, { rows, t, jump, meeting, local }),
+          pinned && meeting.saved && meeting.granted && h(Strategy, { meeting, local, t, act, busy, jump }),
           h(
             "div",
             { className: "friday-row" },
@@ -1756,7 +1816,7 @@
             h(LocalSaving, { key: `saving-${meeting.id}-${meeting.saved}`, meeting, t, act, busy: busy || error }),
             meeting.sessionId && (pinned || meeting.granted) && h(AgentAccess, { key: `access-${meeting.id}`, meeting, act, busy, error, t }),
             meeting.granted && h(HistoryAccess, { key: `history-${meeting.id}`, meeting, meetings, act, busy, error, t, pinned }),
-            h(Transcript, { key: meeting.id, meeting, local, t, act, busy: busy || error, revision })
+            h(Transcript, { key: meeting.id, meeting, local, t, act, busy: busy || error, revision, pinned })
           ) : pinned ? h("p", { role: "status" }, t(syncing ? "loading" : "missingMeeting")) : h(
             React.Fragment,
             null,

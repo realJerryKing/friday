@@ -1,6 +1,38 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {apply} from '../plugin/index.js'
+import {archive} from '../src/archive.ts'
+import {mkdtempSync,rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {randomUUID} from 'node:crypto'
+
+test('bundled host: owner grants one topic, root tool submits verified quote and owner reviews',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'friday-test-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const id=randomUUID(),sessionId='synthetic',signal=new AbortController().signal
+  archive(join(dir,'data','friday')).save({id,sessionId,version:1,title:'演练',state:'ended',startedAt:0,endedAt:9000,
+    rehearsal:true,mic:false,epochs:[],reads:29,chars:0,marks:[],rows:[{id:'1',speaker:'应用音频',text:'我想试试工程实践',atMs:1000}],
+    plan:{version:1,goal:'实践',topics:[{title:'项目经验',budget:5}]}})
+  let tool,rpc,dispose
+  apply({profileContext:{dir},commands:{register(){}},tools:{register(d){if(d.name==='friday_evidence')tool=d}},
+    connection:{rpc:{handle(_,fn){rpc=fn}}},effect(setup){dispose=setup()}})
+  t.after(()=>dispose())
+  const ui=(action,data={},kind='owner')=>rpc('local',{action,id,sessionId,...data},signal,{principal:{kind},signal})
+  const call=args=>tool.execute(args,{agent:{id:sessionId,session:{header:{}},options:{}},signal})
+  assert.ok((await ui('permission',{enabled:true})).ok)
+  const pick={version:1,topic:0}
+  assert.equal((await ui('authorizeTopic',pick,'guest')).ok,false)
+  await assert.rejects(call({action:'strategy'}))
+  assert.ok((await ui('authorizeTopic',pick)).ok)
+  const packet=JSON.parse(tool.output.render({},await call({action:'strategy'}))[0].text)
+  assert.equal(packet.readsRemaining,0);assert.deepEqual(packet.related,['1'])
+  const answer={action:'suggest',ticket:packet.ticket,finding:'意向并非决定',question:'想做什么项目？',quotes:[{id:'1',text:'工程实践'}]}
+  assert.equal((await call(answer)).scope,'submitted')
+  assert.equal((await ui('strategyView')).value.view.card.question,answer.question)
+  await ui('permission',{enabled:false});await assert.rejects(call(answer))
+  assert.equal((await ui('strategyView')).ok,false)
+})
 
 function mount(t: import('node:test').TestContext) {
   let command,tool,rpc,unload,evidence

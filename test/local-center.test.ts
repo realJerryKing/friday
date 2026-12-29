@@ -33,6 +33,47 @@ function fixture(store?:Deps['store']){
 
 const speech=(text:string,speaker='应用音频',atMs=0)=>({kind:'upsert',row:{text,speaker,atMs}});
 
+test('one-shot strategy: opt-in goal, cited answer, owner feedback, invalidation and no archive leak',async t=>{
+  const disk=new Map();
+  const f=fixture({load:()=>[],save:v=>disk.set(v.id,structuredClone(v)),remove:id=>disk.delete(id)});
+  t.after(f.dispose);
+  const {id}=await f.act('rehearse',{title:'合成',mic:false});
+  const event=f.workers[0].event,sessionId='chat',binding={id,sessionId};
+  const ask=(action:string,params={},sid=sessionId)=>f.query(sid,{action,...params},new AbortController().signal);
+  const authorize=()=>f.act('authorizeTopic',{...binding,version:1,topic:0});
+  event(speech('暂停前禁止引用'));event({kind:'state',state:'paused'});event({kind:'state',state:'streaming'});
+  event(speech('考研值得吗？'));event(speech('我比较看重科研体验。'));
+  await f.act('bind',binding);await f.act('persist',{id,enabled:true});
+  const plan={goal:'明确路径',topics:[{title:'读研',budget:10},{title:'私有议题',budget:5}],version:1};
+  await f.act('savePlan',{id,plan});await assert.rejects(authorize(),PanelError);
+  await f.act('permission',{...binding,enabled:true});assert.throws(()=>ask('strategy'));
+  await authorize();assert.throws(()=>ask('strategy',{},'other'));assert.throws(()=>ask('strategy',{limit:1}));
+  event(speech('快照之后'));const packet=ask('strategy');
+  assert.equal(packet.goal,plan.goal);assert.deepEqual(packet.related,['2']);assert.ok(packet.truncated&&packet.hasPauses);
+  assert.doesNotMatch(JSON.stringify(packet),/私有议题|快照之后|暂停前/);
+  assert.throws(()=>ask('strategy'));const {ticket}=packet;
+  const card={ticket,finding:'偏重科研',question:'如何获得科研体验？',quotes:[{id:'3',text:'看重科研体验'}]};
+  packet.items.find(r=>r.id==='3').text='虚构证据';
+  for(const quotes of [[],[...card.quotes,...card.quotes],[{id:'1',text:'暂停前禁止引用'}],[{id:'3',text:'虚构证据'}]])assert.throws(()=>ask('suggest',{...card,quotes}));
+  assert.equal(ask('suggest',card).newLines,1);assert.throws(()=>ask('suggest',card));
+  const feedback={...binding,ticket,feedback:'used'};
+  assert.throws(()=>ask('strategyFeedback',feedback));
+  assert.equal((await f.act('strategyFeedback',feedback)).view.card.feedback,'used');
+  assert.doesNotMatch(JSON.stringify([await f.status(),disk.get(id)]),/偏重科研|如何获得科研体验/);
+  await assert.rejects(authorize());
+  await f.act('strategyFeedback',{...feedback,feedback:'clear'});
+  await authorize();await assert.rejects(f.act('strategyFeedback',feedback));
+  const stale=ask('strategy');await f.act('savePlan',{id,plan:{...plan,version:2}});
+  assert.throws(()=>ask('suggest',{...card,ticket:stale.ticket}));
+  assert.equal((await f.act('strategyView',binding)).view,null);
+  t.mock.timers.enable({apis:['Date'],now:10000});
+  const regrant=()=>f.act('authorizeTopic',{...binding,version:2,topic:0});
+  await regrant();const old=ask('strategy');t.mock.timers.tick(300000);
+  assert.throws(()=>ask('suggest',{...card,ticket:old.ticket}));
+  await regrant();event({kind:'state',state:'paused'});event({kind:'state',state:'streaming'});
+  assert.throws(()=>ask('strategy'));await assert.rejects(regrant());
+});
+
 test('damaged archive stays untouched and does not prevent in-memory controls',async()=>{
   const f=fixture({load:()=>[{id:'broken'}],save(){assert.fail()},remove(){assert.fail()}});
   assert.equal((await f.act('status')).archiveError,true);
