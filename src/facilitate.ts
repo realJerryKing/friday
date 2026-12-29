@@ -10,7 +10,9 @@ export function intervention(plan?:{goal:string;topics:{title:string;keyword?:st
   const angles=([['criteria',/评价机制|评价偏差|筛选标准|招聘公平/],['partnership',/校企合作|产教融合/],['practice',/学习方向|培养能力|学生成长/]] as const).filter(([,pattern])=>pattern.test(goal));
   let elapsed=0;
   let recent:Row[]=[],cue:Cue|undefined,last=-Infinity;
-  function clear(){recent=[];cue=undefined;}
+  // Only revisit older evidence on an explicit return. Never replay a whole transcript.
+  const anchors=new Map<string,{row:Row;seen:number}>();
+  function clear(){recent=[];cue=undefined;anchors.clear();}
   function current(now:number){
     if(cue&&now>=cue.expires)clear();
     return cue;
@@ -19,31 +21,45 @@ export function intervention(plan?:{goal:string;topics:{title:string;keyword?:st
     current(now);
     elapsed=Math.max(elapsed,row.atMs);
     if((plan?.topics.length&&!term)||(minutes>0&&elapsed>=(minutes-2)*60000))return clear();
-    const s=row.text.trim();
-    if(/更正|撤回|说错|收回|纠正|已经回答|解释一下|换个话题|下一题|分别是|两个阶段|不同阶段|我明白了|这个问题解决了|并不矛盾|区别在于|我补充|因为/.test(s))return clear();
+    const raw=row.text.trim();
+    if(/更正|撤回|说错|收回|纠正|改口|作废|不算数|刚才.{0,10}有误|已经回答|解释一下|换个话题|下一题|下一个议题|分别是|两个阶段|不同阶段|我明白了|这个问题解决了|并不矛盾|区别在于|我补充|因为/.test(raw))return clear();
+    const s=raw.replace(/^(?:回到刚才的问题|回到刚才|回到前面的问题|接着刚才的话题|再回到这个问题)[，,：: ]+/u,'');
+    const returning=s!==raw;
     if(cue){
       // A possible answer is sufficient to withdraw, never to mark resolved.
       if(!/^(嗯+|好|好的|继续|谢谢)[。！!]*$/.test(s))clear();
       return;
     }
-    if(now-last<60000||s.length>300)return;
+    if(now-last<60000||s.length>300||elapsed-row.atMs>120000)return;
+    if(/(?:初筛|筛简历|招聘|录用|面试).{0,12}(?:不看|不再|不会|并非|不考虑|不重视|不主要看|没有要求)/.test(s))return clear();
+    for(const [key,a] of anchors)if(Math.max(now-a.seen,elapsed-a.row.atMs)>600000)anchors.delete(key);
+    const candidate=returning?{...row,text:s}:row;
     recent=recent.filter(r=>row.atMs>=r.atMs&&row.atMs-r.atMs<=120000).slice(-7);
     function offer(kind:Cue['kind'],prior:Row){
       if(term&&!coverage([prior,row],term).count&&!(kind==='stages'&&/招聘|初筛|录用|求职/.test(term)))return;
       if(kind==='stages'&&angles.length===1)kind=angles[0][0];
-      cue={kind,ids:[prior.id,row.id],expires:now+45000};last=now;recent=[];
+      cue={kind,ids:[prior.id,row.id],expires:now+45000};last=now;recent=[];anchors.clear();
     }
     const hiring=/(招聘|招人|录用|面试).{0,16}(看重|主要看|更看|优先看|重视).{0,8}(项目|作品)/;
     const screening=/(初筛|筛简历|简历筛选).{0,12}(看重|优先|先看|主要看|考虑).{0,8}(院校|学校|学历)/;
     const assertive=(t:string)=>!/[?？]|是否|并非|不|没|假如|吗|比如|不是|分别/.test(t);
-    for(const prior of [...recent].reverse()){
+    const pool=[...recent].reverse();
+    if(returning)for(const {row:r} of [...anchors.values()].reverse()){
+      if(r.atMs<=row.atMs&&!pool.includes(r))pool.push(r);
+    }
+    for(const prior of pool){
       if(assertive(s)&&assertive(prior.text)&&((hiring.test(prior.text)&&screening.test(s))||(screening.test(prior.text)&&hiring.test(s))))return offer('stages',prior);
       const term=concepts.find(g=>g.some(k=>contains(norm(s),k))&&g.some(k=>contains(norm(prior.text),k)))?.[0];
       if(!term)continue;
-      const hit=discussionClues([prior,row],term,0).find(c=>c.kind!=='branch');
+      const hit=discussionClues([prior,candidate],term,0).find(c=>c.kind!=='branch');
       if(hit&&hit.kind!=='branch')return offer(hit.kind,prior);
     }
-    recent.push(row);
+    recent.push(candidate);
+    const topic=concepts.findIndex(g=>g.some(k=>contains(norm(s),k)));
+    const key=assertive(s)&&hiring.test(s)?'hire':assertive(s)&&screening.test(s)?'screen':
+      topic<0?'':reasoningRole(s)==='question'?`q${topic}`:
+      /^(如果|假如|对于|针对|当|在).{2,36}[，, ]/.test(s)?`p${topic}`:'';
+    if(key){anchors.delete(key);anchors.set(key,{row:candidate,seen:now});}
   }
   return {push,current,clear};
 }

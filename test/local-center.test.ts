@@ -124,6 +124,33 @@ test('score host decisions after every synthetic utterance through companion sta
   assert.deepEqual(score,{opportunities:5,correct:5,waits:14,intrusions:0,withdrawals:5,stale:0,wrongRefs:0});
 });
 
+test('return to a discussion: only explicit, current, uncorrected evidence is reusable',async t=>{
+  const cases=[
+    ['录用主要看项目经验','回到刚才，初筛优先考虑院校','stages'],
+    ['读研如何选方向？','回到刚才，读研如何选方向？','repeat'],
+    ['如果想科研，我建议读研','回到刚才，如果想工作，我不建议读研','premise'],
+    ['录用主要看项目经验','初筛优先考虑院校',null],
+    ['录用主要看项目经验','回到刚才，初筛优先考虑院校',null,'刚才的判断有误'],
+    ['录用主要看项目经验','回到刚才，初筛优先考虑院校',null,'现在录用不再看项目经验'],
+    ['录用主要看项目经验','回到刚才，初筛优先考虑院校',null,'下一题'],
+    ['录用主要看项目经验','回到刚才，初筛优先考虑院校',null,'暂停'],
+    ['读研如何选方向？','回到刚才，读研如何选方向？',null,'过期'],
+    ['读研如何选方向？','回到刚才，读研如何选方向？',null,'读研如何选导师？'],
+  ] as const;
+  for(const [first,second,expected,boundary] of cases){
+    const f=fixture();t.after(f.dispose);await f.act('rehearse',{title:'合成',mic:false});
+    const emit=f.workers[0].event;
+    emit({kind:'state',state:'streaming'});emit(speech(first));
+    if(boundary==='暂停'){emit({kind:'state',state:'paused'});emit({kind:'state',state:'streaming'});}
+    for(let i=1;i<=40;i++)emit(speech(i===2&&boundary?boundary:'接下来介绍一些数据','应用音频',i*5000));
+    assert.equal((await f.status())[0].prompt,undefined);
+    emit(speech(second,'应用音频',boundary==='过期'?600001:210000));
+    const [m]=await f.status();assert.equal(m.prompt?.kind??null,expected,boundary??second);
+    if(expected)assert.deepEqual(m.prompt?.ids,['1','42']);
+    emit(speech('我收回上面的说法','应用音频',610000));assert.equal((await f.status())[0].prompt,undefined);
+  }
+});
+
 test('prepared reasoning survives window rollover after consent and excludes pre-pause lines',async t=>{
   const f=fixture({load:()=>[],save(){},remove(){}});t.after(f.dispose);
   const {id}=await f.act('rehearse',{title:'合成',mic:false});
