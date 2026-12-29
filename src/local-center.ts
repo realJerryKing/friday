@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {links} from './links.ts';
 import {evidence} from './panel-evidence.ts';
-import {coverage} from './facilitate.ts';
+import {coverage,reasoningWindow,reasoningRole} from './facilitate.ts';
 import {minutes} from './panel-minutes.ts';
 import type {archive} from './archive.ts';
 import type {launch} from './supervisor.ts';
@@ -11,6 +11,7 @@ import type {preflight} from '../scripts/preflight.ts';
 type Source=Awaited<ReturnType<typeof listSources>>[number];
 type Row={id:string;text:string;speaker:string;atMs:number};
 type Brief={ticket:string;topic:number;through:number;expires:number;epoch:number;state:string;
+  selection:ReturnType<ReturnType<typeof reasoningWindow>['select']>;
   packet?:ReturnType<typeof evidence>;card?:{finding:string;question:string;quotes:{id:string;text:string}[];feedback?:'used'|'dismissed'}};
 type Plan={goal:string;topics:{title:string;keyword?:string;done?:boolean;budget:number}[];version:number};
 function validatePlan(value:unknown):Plan{
@@ -94,6 +95,16 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
     }
   }catch{entries.clear();store=undefined;archiveError=true;}
   const pending=new Map<string,ReturnType<typeof setTimeout>>();
+  const windows=new WeakMap<Entry,ReturnType<typeof reasoningWindow>>();
+  function reasoning(m:Entry){
+    let index=windows.get(m);
+    if(!index){
+      index=reasoningWindow();
+      for(const row of m.rows.slice(Math.max(m.epochs.at(-1)??0,m.rows.length-200)))index.push(row);
+      windows.set(m,index);
+    }
+    return index;
+  }
   function cancel(m:Entry){clearTimeout(pending.get(m.id));pending.delete(m.id);}
   function flush(m:Entry){
     cancel(m);
@@ -186,7 +197,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
           m.state=e.state;
           if(e.state==='paused'&&m.epochs.at(-1)!==m.rows.length)m.epochs.push(m.rows.length);
           if(e.state!=='streaming')m.levels={remote:0,mic:0};
-          if(e.state==='paused')flush(m);
+          if(e.state==='paused'){windows.delete(m);flush(m);}
         }else if(e.kind==='level'&&m.state==='streaming'&&(e.channel==='remote'||(e.channel==='mic'&&mic))&&typeof e.value==='number'&&Number.isFinite(e.value)){
           m.levels[e.channel]=Math.min(1,Math.max(0,e.value));
         }else if(rehearsal&&e.kind==='progress'&&typeof e.value==='number'&&e.value<=1&&e.value>=(m.progress??0)){
@@ -198,7 +209,9 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
             if(!m.notice){m.notice='已达到单场内存上限，请导出记录。';m.state='stopping';m.worker?.send('stop');}return;
           }
           chars+=text.length;
-          m.rows.push({id:String(m.rows.length+1),text,speaker,atMs});
+          const row={id:String(m.rows.length+1),text,speaker,atMs};
+          reasoning(m).push(row);
+          m.rows.push(row);
           schedule(m);
         }else if(e.kind==='recovery'&&typeof e.notice==='string')m.notice=e.notice;
         else if(e.kind==='end'){normal=e.outcome==='stopped';m.state='stopping';}
@@ -276,7 +289,9 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
         !['streaming','ended','interrupted'].includes(m.state))reject('请确认授权、发言和最新议程。');
       if(active(m))reject('已有有效主持卡，请先清除或等待到期。');
       if(m.epochs.at(-1)===m.rows.length)reject('恢复后尚无新发言。');
-      m.brief={topic:index,ticket:randomUUID(),through:m.rows.length,expires:Date.now()+300000,epoch:m.epochs.length,state:m.state};
+      const topic=m.plan.topics[index];
+      const selection=reasoning(m).select(topic.keyword?.trim()||topic.title);
+      m.brief={topic:index,selection,ticket:randomUUID(),through:m.rows.length,expires:Date.now()+300000,epoch:m.epochs.length,state:m.state};
       return {};
     }
     if(action==='strategyView'||action==='strategyFeedback'){
@@ -392,8 +407,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
       const topic=m.plan.topics[b.topic];
       const start=Math.max(m.epochs.at(-1)??0,b.through-200);
       const rows=m.rows.slice(start,b.through);
-      const {hits}=coverage(rows,topic.keyword?.trim()||topic.title);
-      const selected=new Set([...hits,...rows.slice(-5)].map(r=>r.id));
+      const {selected,related}=b.selection;
       const packet=evidence(rows,selected,[],{action:'marked'});
       if(!packet.items.length)reject('当前连续片段没有证据。');
       packet.truncated ||= packet.items.length<b.through;
@@ -401,8 +415,9 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
       m.chars+=packet.items.reduce((sum,r)=>sum+r.text.length,0);
       flush(m);if(m.saveError){m.granted=false;m.brief=undefined;unlink(m);reject('读取计数保存失败，已撤销授权。');}
       return {...structuredClone(packet),scope:'strategy',ticket:b.ticket,goal:m.plan.goal,topic:topic.title,through:b.through,
-        related:m.citations.filter(id=>hits.some(r=>r.id===id)),hasPauses:!!m.epochs.length,interrupted:m.state==='interrupted',readsRemaining:30-m.reads,
-        guidance:'目标和议题仅为背景。related 是词组线索，其余是近期上下文。区分观点、分歧、未知与决定，不推断身份。证据不足时不提交。'};
+        related:m.citations.filter(id=>related.has(id)),hasPauses:!!m.epochs.length,interrupted:m.state==='interrupted',readsRemaining:30-m.reads,
+        guidance:'目标和议题仅为背景。related 是词组线索。以下角色仅按返回文字猜测：'+packet.items.map(r=>`#${r.id}:${reasoningRole(r.text)}`).join('、')+
+          '。先核对更正和反例，再比较观点的适用条件、论据和未回答部分。finding 写明观察、不确定性及为何追问、换角度或收尾；question 给一句可直接说的主持问题。比较两条发言时逐条引用。不能从缺少摘录推断无人回答，不推断身份。证据不足时不提交。'};
     }
     const history=args?.action==='history';
     const source=history?entries.get(m.historyId??''):m;

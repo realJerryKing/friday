@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {discussionClues} from '../src/facilitate.ts';
+import {discussionClues,reasoningWindow} from '../src/facilitate.ts';
+test('local index expires old evidence and prioritizes diverse roles within eight lines',()=>{
+  const w=reasoningWindow();
+  const texts=['更正读研旧数据',...Array(190).fill('其他'),'读研如何报名？','我支持读研','我反对读研','因为读研机会多','更正读研数据',...Array(5).fill('近期')];
+  texts.forEach((text,i)=>w.push({text,atMs:i,id:String(i+1)}));
+  const {selected,related}=w.select('考研');
+  assert.deepEqual([...related],['192','193','194','195','196']);
+  assert.deepEqual([...selected].sort(),['192','193','194','195','196','199','200','201']);
+});
 
 const check=(texts:string[],boundary=0)=>discussionClues(texts.map((text,i)=>({id:String(i+1),atMs:i,text})),'读研',boundary);
 const pair=['如果想做科研，我建议读研。','如果想尽快就业，我不建议读研。'];

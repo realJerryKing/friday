@@ -69,6 +69,23 @@ test('decisions persist by opt-in only; storage failure rolls back and forgettin
   await g.act('persist',{id,enabled:false});assert.deepEqual((await read()).items,[]);assert.equal(disk,undefined);
 });
 
+test('prepared reasoning survives window rollover after consent and excludes pre-pause lines',async t=>{
+  const f=fixture({load:()=>[],save(){},remove(){}});t.after(f.dispose);
+  const {id}=await f.act('rehearse',{title:'合成',mic:false});
+  const binding={id,sessionId:'test'},emit=f.workers[0].event;
+  emit(speech('读研如何选择？'));emit({kind:'state',state:'paused'});emit({kind:'state',state:'streaming'});
+  for(const text of ['我支持读研','我不建议读研','读研例如有实验条件','更正，读研补贴有条件',...Array(12).fill('其他内容')])emit(speech(text));
+  await f.act('bind',binding);await f.act('persist',{id,enabled:true});
+  await f.act('savePlan',{id,plan:{goal:'测试',topics:[{title:'读研',budget:5}],version:1}});
+  await f.act('permission',{...binding,enabled:true});await f.act('authorizeTopic',{...binding,version:1,topic:0});
+  assert.equal((await f.status())[0].reads,0);
+  for(let i=0;i<205;i++)emit(speech('读研如何选择新的方向？'));
+  const p=f.query('test',{action:'strategy'},new AbortController().signal);
+  assert.deepEqual([...p.related].sort(),['2','3','4','5']);assert.ok(p.items.length<=8);
+  assert.match(p.guidance,/#5:revision/);assert.match(p.guidance,/#3:counter/);
+  assert.ok(p.items.every(r=>Number(r.id)>1&&Number(r.id)<=17));
+});
+
 test('one-shot strategy: opt-in goal, cited answer, owner feedback, invalidation and no archive leak',async t=>{
   const disk=new Map();
   const f=fixture({load:()=>[],save:v=>disk.set(v.id,structuredClone(v)),remove:id=>disk.delete(id)});

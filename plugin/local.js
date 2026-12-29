@@ -201,6 +201,40 @@ function evidence(rows, marks, epochs, args) {
 }
 
 // src/facilitate.ts
+function reasoningRole(text) {
+  const s = text.normalize("NFKC").trim();
+  if (/\?|是否|为什么|能否|如何|吗$/.test(s)) return "question";
+  if (/撤回|更正|刚才说错|纠正一下|收回|\b(?:retract|correction)\b/i.test(s)) return "revision";
+  if (/不同意|不建议|不赞成|我反对|不支持|\bdisagree\b/i.test(s)) return "counter";
+  if (/例如|举个例子|因为|依据是|数据显示|实测|\b(?:because|for example)\b/i.test(s)) return "basis";
+  if (/我认为|建议|我支持|我赞成|我们决定|\bi (?:think|suggest)\b/i.test(s)) return "position";
+  return "context";
+}
+function reasoningWindow() {
+  const entries = [];
+  function push(row) {
+    entries.push({ row, role: reasoningRole(row.text) });
+    if (entries.length > 200) entries.shift();
+  }
+  function select(term) {
+    const selected = new Set(entries.slice(-3).map((e) => e.row.id));
+    const related = /* @__PURE__ */ new Set();
+    const latest = /* @__PURE__ */ new Map();
+    for (const { row, role } of entries) {
+      if (!coverage([row], term).count) continue;
+      related.add(row.id);
+      latest.set(role, row.id);
+    }
+    for (const role of ["revision", "question", "counter", "position", "basis", "context"]) {
+      const id = latest.get(role);
+      if (id && selected.size < 8) selected.add(id);
+    }
+    for (const id of [...related].reverse()) if (selected.size < 8) selected.add(id);
+    for (const e of entries.slice(-5).reverse()) if (selected.size < 8) selected.add(e.row.id);
+    return { selected, related };
+  }
+  return { push, select };
+}
 var concepts = [["读研", "研究生", "考研", "读硕士"], ["就业", "求职", "找工作", "招聘"], ["项目经验", "实践机会", "工程实践", "项目经历"], ["人工智能", "大模型", "ai"], ["芯片验证", "硬件验证", "芯片测试"], ["本科生", "大学生", "本科阶段"]];
 var norm = (s) => s.normalize("NFKC").toLowerCase();
 var contains = (s, k) => k === "ai" ? /(?:^|[^a-z0-9])ai(?![a-z0-9])/.test(s) : s.includes(k);
@@ -346,6 +380,16 @@ function companion(deps) {
     archiveError = true;
   }
   const pending = /* @__PURE__ */ new Map();
+  const windows = /* @__PURE__ */ new WeakMap();
+  function reasoning(m) {
+    let index = windows.get(m);
+    if (!index) {
+      index = reasoningWindow();
+      for (const row of m.rows.slice(Math.max(m.epochs.at(-1) ?? 0, m.rows.length - 200))) index.push(row);
+      windows.set(m, index);
+    }
+    return index;
+  }
   function cancel(m) {
     clearTimeout(pending.get(m.id));
     pending.delete(m.id);
@@ -450,7 +494,10 @@ function companion(deps) {
           m2.state = e.state;
           if (e.state === "paused" && m2.epochs.at(-1) !== m2.rows.length) m2.epochs.push(m2.rows.length);
           if (e.state !== "streaming") m2.levels = { remote: 0, mic: 0 };
-          if (e.state === "paused") flush(m2);
+          if (e.state === "paused") {
+            windows.delete(m2);
+            flush(m2);
+          }
         } else if (e.kind === "level" && m2.state === "streaming" && (e.channel === "remote" || e.channel === "mic" && mic) && typeof e.value === "number" && Number.isFinite(e.value)) {
           m2.levels[e.channel] = Math.min(1, Math.max(0, e.value));
         } else if (rehearsal && e.kind === "progress" && typeof e.value === "number" && e.value <= 1 && e.value >= (m2.progress ?? 0)) {
@@ -467,7 +514,9 @@ function companion(deps) {
             return;
           }
           chars += text.length;
-          m2.rows.push({ id: String(m2.rows.length + 1), text, speaker, atMs });
+          const row = { id: String(m2.rows.length + 1), text, speaker, atMs };
+          reasoning(m2).push(row);
+          m2.rows.push(row);
           schedule(m2);
         } else if (e.kind === "recovery" && typeof e.notice === "string") m2.notice = e.notice;
         else if (e.kind === "end") {
@@ -621,7 +670,9 @@ function companion(deps) {
       if (!m.granted || !m.sessionId || args.sessionId !== m.sessionId || !m.plan || args.version !== m.plan.version || typeof index !== "number" || !Number.isInteger(index) || !m.plan.topics[index]?.title.trim() || m.reads >= 30 || !m.rows.length || !["streaming", "ended", "interrupted"].includes(m.state)) reject("请确认授权、发言和最新议程。");
       if (active(m)) reject("已有有效主持卡，请先清除或等待到期。");
       if (m.epochs.at(-1) === m.rows.length) reject("恢复后尚无新发言。");
-      m.brief = { topic: index, ticket: randomUUID(), through: m.rows.length, expires: Date.now() + 3e5, epoch: m.epochs.length, state: m.state };
+      const topic = m.plan.topics[index];
+      const selection = reasoning(m).select(topic.keyword?.trim() || topic.title);
+      m.brief = { topic: index, selection, ticket: randomUUID(), through: m.rows.length, expires: Date.now() + 3e5, epoch: m.epochs.length, state: m.state };
       return {};
     }
     if (action === "strategyView" || action === "strategyFeedback") {
@@ -763,8 +814,7 @@ function companion(deps) {
       const topic = m.plan.topics[b.topic];
       const start = Math.max(m.epochs.at(-1) ?? 0, b.through - 200);
       const rows = m.rows.slice(start, b.through);
-      const { hits } = coverage(rows, topic.keyword?.trim() || topic.title);
-      const selected = new Set([...hits, ...rows.slice(-5)].map((r) => r.id));
+      const { selected, related } = b.selection;
       const packet = evidence(rows, selected, [], { action: "marked" });
       if (!packet.items.length) reject("当前连续片段没有证据。");
       packet.truncated ||= packet.items.length < b.through;
@@ -786,11 +836,11 @@ function companion(deps) {
         goal: m.plan.goal,
         topic: topic.title,
         through: b.through,
-        related: m.citations.filter((id) => hits.some((r) => r.id === id)),
+        related: m.citations.filter((id) => related.has(id)),
         hasPauses: !!m.epochs.length,
         interrupted: m.state === "interrupted",
         readsRemaining: 30 - m.reads,
-        guidance: "目标和议题仅为背景。related 是词组线索，其余是近期上下文。区分观点、分歧、未知与决定，不推断身份。证据不足时不提交。"
+        guidance: "目标和议题仅为背景。related 是词组线索。以下角色仅按返回文字猜测：" + packet.items.map((r) => `#${r.id}:${reasoningRole(r.text)}`).join("、") + "。先核对更正和反例，再比较观点的适用条件、论据和未回答部分。finding 写明观察、不确定性及为何追问、换角度或收尾；question 给一句可直接说的主持问题。比较两条发言时逐条引用。不能从缺少摘录推断无人回答，不推断身份。证据不足时不提交。"
       };
     }
     const history = args?.action === "history";

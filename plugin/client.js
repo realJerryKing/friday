@@ -1536,6 +1536,7 @@
               plan.topics.map((x, i) => h("option", { key: i, value: i }, `${i + 1}. ${x.title}`))
             ),
             h("p", null, cn ? "将共享目标：" : "Goal to share: ", plan.goal || "—"),
+            h("small", null, cn ? "本地整理最近 200 条连续发言，优先保留相关更正、问题、反例、观点和依据。授权时冻结最多 8 条（含近期上下文），不会自动调用模型。" : "Local index of 200 uninterrupted lines. Freeze up to 8 excerpts including recent context on approval. No automatic model calls."),
             h("small", null, cn ? "仅向绑定对话开放一次已存目标、所选标题和本场摘录。5 分钟有效。读取后可能进入模型和对话历史，无法撤回。" : "One read of saved goal, selected title and excerpts for the linked chat within 5 min. Model and chat history cannot be recalled."),
             button(cn ? "授权本议题一次" : "Allow once", () => act({ action: "authorizeTopic", id, sessionId, version: plan.version, topic: index }).then(refresh), busy || !topic?.title.trim() || !meeting.count || meeting.reads >= 30 || !["streaming", "ended", "interrupted"].includes(meeting.state))
           ),

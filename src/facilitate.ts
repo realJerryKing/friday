@@ -1,5 +1,39 @@
 import {parseAgenda} from '../vendor/live-meeting/agenda.mjs';
 type Row={id:string;text:string;atMs:number};
+export function reasoningRole(text:string){
+  const s=text.normalize('NFKC').trim();
+  if(/\?|是否|为什么|能否|如何|吗$/.test(s))return 'question';
+  if(/撤回|更正|刚才说错|纠正一下|收回|\b(?:retract|correction)\b/i.test(s))return 'revision';
+  if(/不同意|不建议|不赞成|我反对|不支持|\bdisagree\b/i.test(s))return 'counter';
+  if(/例如|举个例子|因为|依据是|数据显示|实测|\b(?:because|for example)\b/i.test(s))return 'basis';
+  if(/我认为|建议|我支持|我赞成|我们决定|\bi (?:think|suggest)\b/i.test(s))return 'position';
+  return 'context';
+}
+
+// One bounded, local-only index per meeting. Never serialise it with the archive.
+export function reasoningWindow(){
+  const entries:{row:Row;role:ReturnType<typeof reasoningRole>}[]=[];
+  function push(row:Row){
+    entries.push({row,role:reasoningRole(row.text)});
+    if(entries.length>200)entries.shift();
+  }
+  function select(term:string){
+    const selected=new Set(entries.slice(-3).map(e=>e.row.id));
+    const related=new Set<string>();
+    const latest=new Map<string,string>();
+    for(const {row,role} of entries){
+      if(!coverage([row],term).count)continue;
+      related.add(row.id);latest.set(role,row.id);
+    }
+    for(const role of ['revision','question','counter','position','basis','context']){
+      const id=latest.get(role);if(id&&selected.size<8)selected.add(id);
+    }
+    for(const id of [...related].reverse())if(selected.size<8)selected.add(id);
+    for(const e of entries.slice(-5).reverse())if(selected.size<8)selected.add(e.row.id);
+    return {selected,related};
+  }
+  return {push,select};
+}
 export function candidates(rows:readonly Row[],confirmed:readonly {rowId:string}[]){
   const used=new Set(confirmed.map(x=>x.rowId));
   const result:{rowId:string;text:string;kind:'decision'|'task'}[]=[];
