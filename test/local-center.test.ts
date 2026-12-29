@@ -33,6 +33,42 @@ function fixture(store?:Deps['store']){
 
 const speech=(text:string,speaker='应用音频',atMs=0)=>({kind:'upsert',row:{text,speaker,atMs}});
 
+test('actions: validate source and dates; guard version, isolate task details and support undo',async t=>{
+  const f=fixture();t.after(f.dispose);
+  const {id}=await f.act('rehearse',{title:'合成',mic:false});
+  f.workers[0].event(speech('整理方案'));f.workers[0].exit();
+  const task={kind:'task',text:'私有条目',owner:'甲',due:'2028-02-29',rowId:'1',done:false};
+  const write=(item:unknown,version='',key:string|null=null)=>f.act('editAction',{id,item,version,key});
+  for(const invalid of [{rowId:'2'},{rowId:'01'},{due:'2027-02-29'},{kind:'decision'},{text:' '},{owner:'\n'},{done:1},{extra:1}])
+    await assert.rejects(write({...task,...invalid}),PanelError);
+  await write(task);await assert.rejects(write(task),PanelError);
+  assert.doesNotMatch(JSON.stringify([await f.status(),await f.rows(id!)]),/私有条目/);
+  const read=()=>f.act('readActions',{id});
+  const first=await read(),key=first.items[0].key;
+  for(const done of [true,false]){
+    await write({...task,done},(await read()).version,key);
+    assert.equal((await f.status())[0].openTasks,done?0:1);
+  }
+  await write(null,(await read()).version,key);assert.deepEqual((await read()).items,[]);
+});
+
+test('decisions persist by opt-in only; storage failure rolls back and forgetting removes items',async t=>{
+  let disk:unknown,broken=false;
+  const store={load:()=>disk?[disk]:[],save(value:unknown){if(broken)throw Error();disk=structuredClone(value);},remove(){disk=undefined;}};
+  const f=fixture(store);t.after(f.dispose);
+  const {id}=await f.act('rehearse',{title:'合成',mic:false});
+  f.workers[0].event(speech('保留方案'));f.workers[0].exit();
+  const item={kind:'decision',text:'通过',owner:'',due:'',rowId:'1',done:false};
+  await f.act('editAction',{id,item,version:'',key:null});assert.equal(disk,undefined);
+  await f.act('persist',{id,enabled:true});
+  const g=fixture(store);t.after(g.dispose);
+  const read=()=>g.act('readActions',{id});const {items,version}=await read();
+  assert.equal(items[0].text,'通过');broken=true;
+  await assert.rejects(g.act('editAction',{id,item:null,key:items[0].key,version}));
+  assert.deepEqual((await read()).items,items);
+  await g.act('persist',{id,enabled:false});assert.deepEqual((await read()).items,[]);assert.equal(disk,undefined);
+});
+
 test('one-shot strategy: opt-in goal, cited answer, owner feedback, invalidation and no archive leak',async t=>{
   const disk=new Map();
   const f=fixture({load:()=>[],save:v=>disk.set(v.id,structuredClone(v)),remove:id=>disk.delete(id)});

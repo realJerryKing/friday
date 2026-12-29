@@ -264,6 +264,20 @@ function validatePlan(value) {
     return { title, keyword, done, budget };
   }) };
 }
+function checkedItem(raw, rows) {
+  const { key, rowId, kind, text, owner, due, done } = raw ?? {};
+  const line = (s, n) => typeof s === "string" && s.length <= n && !/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(s);
+  if (typeof key !== "string" || !/^[a-f0-9-]{36}$/.test(key) || typeof rowId !== "string" || rows[Number(rowId) - 1]?.id !== rowId || !line(text, 300) || !text.trim() || !line(owner, 60) || typeof done !== "boolean" || typeof due !== "string" || kind !== "decision" && kind !== "task" || kind === "decision" && (due || owner || done)) reject();
+  if (due && (!/^[1-9]\d{3}-\d\d-\d\d$/.test(due) || !Number.isFinite(Date.parse(due)) || new Date(due).toISOString().slice(0, 10) !== due)) reject();
+  return { key, rowId, kind, text: text.trim(), owner: owner.trim(), due, done };
+}
+function checkedList(raw, rows) {
+  if (raw === void 0) return [];
+  if (!Array.isArray(raw) || raw.length > 100) reject();
+  const items = raw.map((item) => checkedItem(item, rows));
+  if (new Set(items.map((item) => item.key)).size !== items.length) reject();
+  return items;
+}
 var PanelError = class extends Error {
 };
 function reject(message = "请求无效，请刷新后重试。") {
@@ -272,7 +286,7 @@ function reject(message = "请求无效，请刷新后重试。") {
 var overlap = (a, b) => a.pid === b.pid || a.ancestors.includes(b.pid) || b.ancestors.includes(a.pid);
 function snapshot(m) {
   const { id, title, sessionId, mic, rehearsal, startedAt, endedAt, state, rows, epochs, reads, chars } = m;
-  return { version: 1, id, title, sessionId, mic, rehearsal, startedAt, endedAt, state, rows, epochs, reads, chars, marks: [...m.marks], plan: m.plan };
+  return { version: 1, id, title, sessionId, mic, rehearsal, startedAt, endedAt, state, rows, epochs, reads, chars, marks: [...m.marks], plan: m.plan, actions: m.actions };
 }
 function restore(raw) {
   const { version, id, title, sessionId, mic, rehearsal, startedAt, endedAt, state, rows, epochs, reads, chars, marks } = raw;
@@ -286,6 +300,7 @@ function restore(raw) {
   });
   if (marks.some((key) => typeof key !== "string" || clean[Number(key) - 1]?.id !== key)) throw Error();
   const ended = state === "ended" && endedAt !== void 0;
+  const actions = checkedList(raw.actions, clean);
   return {
     id,
     title,
@@ -295,6 +310,8 @@ function restore(raw) {
     startedAt,
     endedAt: endedAt ?? startedAt + (clean.at(-1)?.atMs ?? 0),
     state: ended ? "ended" : "interrupted",
+    actions,
+    actionVersion: randomUUID(),
     notice: ended ? void 0 : "从本地快照恢复；记录可能不完整，未恢复采集。",
     source: "本机归档",
     rows: clean,
@@ -367,6 +384,8 @@ function companion(deps) {
       m.saveError = false;
       m.plan = void 0;
       m.brief = void 0;
+      m.actions = void 0;
+      m.actionVersion = randomUUID();
     }
     for (const other of entries.values()) if (other.historyId === m.id) unlink(other);
   }
@@ -391,9 +410,10 @@ function companion(deps) {
       exact();
       return { archiveError, meetings: Array.from(entries.values(), (entry) => {
         const b = active(entry);
-        const { rows, marks, epochs, target, worker, levels, shared, plan, brief, ...info } = entry;
+        const { rows, marks, epochs, target, worker, levels, shared, plan, brief, actions, ...info } = entry;
         return {
           ...info,
+          openTasks: actions?.filter((a) => a.kind === "task" && !a.done).length ?? 0,
           briefState: b?.card ? b.card.feedback ?? "ready" : b?.packet ? "read" : b ? "waiting" : "",
           levels: { ...levels },
           markCount: marks.size,
@@ -556,6 +576,38 @@ function companion(deps) {
         m.saved = prior;
         reject("本机保存失败，请检查磁盘与权限。");
       }
+      return {};
+    }
+    if (action === "readActions") {
+      exact("id");
+      return { version: m.actionVersion ?? "", items: structuredClone(m.actions ?? []) };
+    }
+    if (action === "editAction") {
+      exact("id", "version", "key", "item");
+      const { key, item } = args;
+      if (args.version !== (m.actionVersion ?? "")) reject("清单已变化，请重新打开后核对。");
+      const items = [...m.actions ?? []];
+      const index = items.findIndex((i) => i.key === key);
+      if (key !== null && index < 0) reject();
+      if (item === null) {
+        if (index < 0) reject();
+        items.splice(index, 1);
+      } else {
+        if (!item || typeof item !== "object" || Object.keys(item).some((k) => !["rowId", "kind", "text", "owner", "due", "done"].includes(k))) reject();
+        const next = checkedItem({ ...item, key: key ?? randomUUID() }, m.rows);
+        if (index < 0) {
+          if (items.length >= 100) reject("每场最多 100 项。");
+          items.push(next);
+        } else items[index] = next;
+      }
+      const previous = m.actions;
+      m.actions = items;
+      flush(m);
+      if (m.saveError) {
+        m.actions = previous;
+        reject("未能保存清单，已回退。");
+      }
+      m.actionVersion = randomUUID();
       return {};
     }
     if (action === "readPlan") {

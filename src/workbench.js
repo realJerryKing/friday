@@ -83,8 +83,8 @@ window.__ModuleLoader__.load({
       historySearch:'按标题筛选历史会议', noHistory:'没有匹配的历史会议。',
       saved:'本机保存已开启', unsaved:'本机保存已关闭', restored:'从本机恢复', saveError:'本机保存失败，副本可能不完整。请及时导出转写。',
       saveOn:'开启本机保存', saveOff:'关闭并删除本机副本', confirmSave:'确认开启', confirmErase:'确认关闭并删除副本',
-      saveHint:'本场已有和后续的转写、标记、会议标题及会话绑定将以明文保存在本机，不保存音频。退出时可能丢失最后几句。',
-      eraseHint:'关闭后将删除本场已保存的本机副本，内存中的会议记录仍保留。此操作不会删除对话或已导出的文件。',
+      saveHint:'本场已有和后续的转写、标记、决定与待办（含负责人和期限）、会议标题及会话绑定将以明文保存在本机，不保存音频。退出时可能丢失最后几句。',
+      eraseHint:'关闭后删除本机副本并清空决定、待办及已存议程。转写仍留在内存中，不删除对话或已导出的文件。',
       minutes:'结构化线索', generate:'生成线索', regenerate:'重新生成', generating:'正在提取线索…', noClues:'未找到相关线索。',
       minutesHint:'根据生成时的转写提取，仅供复核，并非定论。点击编号查看原文。', decision:'决定', task:'待办', dispute:'分歧', question:'疑问',
       citations:'最近引用',jumpId:'发言编号',jump:'定位',invalidId:'未找到此编号，请核对已同步的发言。',
@@ -121,8 +121,8 @@ window.__ModuleLoader__.load({
       historySearch:'Filter past meetings by title', noHistory:'No matching past meetings.',
       saved:'Local saving on', unsaved:'Local saving off', restored:'Restored from disk', saveError:'Local save failed. The copy may be incomplete. Export the transcript now.',
       saveOn:'Enable local saving', saveOff:'Turn off and delete local copy', confirmSave:'Confirm saving', confirmErase:'Confirm and delete local copy',
-      saveHint:'Existing and future transcripts, bookmarks, meeting title and chat binding will be stored in plain text on this device. Audio is not saved. The last few lines may be lost on exit.',
-      eraseHint:'Turning off saving deletes the saved copy on this device. The meeting stays in memory. Chats and exported files are not deleted.',
+      saveHint:'Existing and future transcripts, bookmarks, decisions, tasks (including owners and dates), meeting title and chat binding will be stored in plain text on this device. Audio is not saved. The last few lines may be lost on exit.',
+      eraseHint:'Turning off saving deletes the local copy and clears decisions, tasks and saved agenda. Transcripts stay in memory. Chats and exported files are not deleted.',
       minutes:'Structured clues', generate:'Generate clues', regenerate:'Regenerate', generating:'Finding clues…', noClues:'No clues found.',
       minutesHint:'Clues reflect the transcript at generation time, not confirmed conclusions. Select a line number to check the source.', decision:'Decision', task:'Task', dispute:'Disagreement', question:'Question',
       citations:'Recent citations',jumpId:'Line number',jump:'Jump',invalidId:'Line not found. Check synced lines.',
@@ -477,6 +477,48 @@ window.__ModuleLoader__.load({
           h('small',null,new Date(view.expires).toLocaleTimeString(),cn?' 到期 · 仅本地标记':' expires · local feedback only'),
           button(cn?'清除本卡与议题授权':'Clear card & topic access',()=>feedback('clear'),busy)))
     }
+    function Actions({meeting,local,rowFor,jump,cn,act,busy}){
+      const [open,toggle]=useState(false),[data,set]=useState(null),[draft,edit]=useState(null)
+      const [pendingOnly,filter]=useState(false),[remove,ask]=useState(null)
+      const {id,actionVersion:version=''}=meeting
+      const tr=(zh,en)=>cn?zh:en
+      useEffect(()=>{
+        set(null);edit(null);ask(null)
+        if(!open)return
+        const req=new AbortController()
+        local.call({action:'readActions',id},AbortSignal.any([req.signal,AbortSignal.timeout(8000)]))
+          .then(value=>{if(!req.signal.aborted)set(value)})
+          .catch(()=>{if(!req.signal.aborted)set({error:true})})
+        return ()=>req.abort()
+      },[id,version,open,local])
+      const change=(key,item)=>act({action:'editAction',id,version,key,item})
+      const patch=fields=>edit({...draft,...fields})
+      const field=(key,title,maxLength,type='text')=>h('input',{type,maxLength,value:draft[key],placeholder:title,'aria-label':title,onChange:e=>patch({[key]:e.target.value})})
+      const source=draft&&rowFor(draft.rowId)
+      const task=tr('待办','Task'),decision=tr('决定','Decision'),cancel=tr('取消','Cancel')
+      const now=new Date(),today=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`
+      return h('details',{onToggle:e=>toggle(e.currentTarget.open)},
+        h('summary',null,`${tr('决定与待办 · 未完成','Decisions and tasks · open')} ${meeting.openTasks??0}`),
+        h('small',null,meeting.saved?tr('随本场归档。取消保存会清空清单。','Archived with meeting. Disabling storage clears this list.'):tr('仅本次运行有效，未存盘。','In memory only; not saved.')),
+        open&&data&&(data.version!==version?h(Alert,{message:tr('请关闭后重新打开清单。','Close and reopen the list.')}):h(React.Fragment,null,
+          h('div',{className:'friday-row'},button(tr('+ 新增','+ Add'),()=>{ask(null);edit({key:null,kind:'task',rowId:'',text:'',owner:'',due:'',done:false})},busy||!!draft),
+            button(pendingOnly?tr('显示全部','Show all'):tr('只看未完成','Open only'),()=>filter(!pendingOnly))),
+          draft&&h('article',null,
+            h('div',{className:'friday-row'},h('select',{'aria-label':tr('类型','Type'),value:draft.kind,onChange:e=>patch({kind:e.target.value,owner:'',due:'',done:false})},
+              h('option',{value:'task'},task),h('option',{value:'decision'},decision)),field('rowId',tr('原文编号（数字）','Line number'),6)),
+            source?h('p',null,button(`#${source.id} ${clock(source.atMs)}`,()=>jump(source.id)),source.text):h('small',null,tr('请填写本场发言编号并核对原文。','Enter a line number and verify its text.')),
+            h('div',{className:'friday-row'},field('text',tr('确认内容','Confirmed item'),300),
+              draft.kind==='task'&&field('owner',tr('负责人（选填）','Owner (optional)'),60),
+              draft.kind==='task'&&field('due',tr('截止日期（选填）','Due (optional)'),10,'date')),
+            button(tr('确认记录','Confirm'),()=>{const {key,...item}=draft;change(key,item)},busy||!source||!draft.text.trim()),button(cancel,()=>edit(null),busy)),
+          data.items.filter(a=>!pendingOnly||(a.kind==='task'&&!a.done)).map(({key,...a})=>h('article',{key},
+            h('strong',null,a.kind==='decision'?decision:a.done?tr('已完成','Done'):a.due&&a.due<today?tr('已逾期','Overdue'):task),
+            button(`#${a.rowId}`,()=>jump(a.rowId),!rowFor(a.rowId),'friday-cite'),a.text,
+            h('small',null,[a.owner,a.due].filter(Boolean).join(' · ')),
+            h('div',{className:'friday-row'},a.kind==='task'&&button(a.done?tr('重开','Reopen'):tr('完成','Complete'),()=>change(key,{...a,done:!a.done}),busy||!!draft),
+              button(tr('编辑','Edit'),()=>{ask(null);edit({key,...a})},busy||!!draft),
+              remove===key?h(React.Fragment,null,button(tr('确认删除','Confirm deletion'),()=>change(key,null),busy),button(cancel,()=>ask(null))):button(tr('删除','Delete'),()=>ask(key),busy||!!draft)))))))
+    }
     function Compare({meeting,meetings,local,rows,jump,cn}){
       const [choice,choose]=useState(''),[term,type]=useState(''),[result,set]=useState(null)
       const request=useRef(null)
@@ -613,6 +655,7 @@ window.__ModuleLoader__.load({
       const citations = (meeting.citations ?? []).filter(rowFor)
       return h('section', { style: { marginTop: 14 } },
         h(Plan,{rows,t,jump,meeting,local}),
+        h(Actions,{meeting,local,rowFor,jump,cn,act,busy}),
         !busy&&h(Compare,{meeting,meetings,local,rows,jump,cn}),
         h('details',null,h('summary',null,cn?'发言参与 · 手动标注':'Participation · manual labels'),
           h('small',null,cn?'输入代号后在下方逐条标注。按转写条数统计，不代表发言时长。仅当前面板有效，不导出或共享。':'Enter a label then tag lines below. Counts are segments, not speaking time. Panel only; not exported or shared.'),
@@ -784,7 +827,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'friday-cards' }, visibleMeetings.map(m => h('button', { key: m.id, type: 'button', disabled: busy, className: 'friday-card', onClick: () => open(m.id) },
             h('span', { className: 'friday-row' }, h(State, { meeting: m, t }), h('small', null, `${t('lines')} ${m.count}`)),
             m.saveError ? h('small', { className: 'friday-danger' }, t('saveError')) : m.saved && h('small', null, t(m.restored ? 'restored' : 'saved')),
-            h('strong', null, m.title), metadata(m), m.notice && h('small', { className: 'friday-danger' }, m.notice),
+            h('strong', null, m.title), metadata(m), m.openTasks>0&&h('small',null,`${t('title')==='会议中心'?'未完成待办':'Open tasks'} · ${m.openTasks}`), m.notice && h('small', { className: 'friday-danger' }, m.notice),
             h('span', { className: 'friday-open' }, t('open'), h('span', { 'aria-hidden': true }, '→')))))),
         h('p', null, h('small', null, t(pinned ? 'privateNote' : 'memory'), !pinned && meeting && inProgress(meeting) && !meeting.rehearsal ? ` ${t('newHint')}` : '')))
     }

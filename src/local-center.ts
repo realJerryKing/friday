@@ -23,7 +23,25 @@ function validatePlan(value:unknown):Plan{
     const {title,keyword,done,budget}=item;return {title,keyword,done,budget};
   })};
 }
+type Item={key:string;rowId:string;kind:'decision'|'task';text:string;owner:string;due:string;done:boolean};
+function checkedItem(raw:unknown,rows:Row[]):Item{
+  const {key,rowId,kind,text,owner,due,done}=(raw??{}) as Item;
+  const line=(s:string,n:number)=>typeof s==='string'&&s.length<=n&&!/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(s);
+  if(typeof key!=='string'||!/^[a-f0-9-]{36}$/.test(key)||typeof rowId!=='string'||rows[Number(rowId)-1]?.id!==rowId||
+    !line(text,300)||!text.trim()||!line(owner,60)||typeof done!=='boolean'||typeof due!=='string'||
+    (kind!=='decision'&&kind!=='task')||(kind==='decision'&&(due||owner||done)))reject();
+  if(due&&(!/^[1-9]\d{3}-\d\d-\d\d$/.test(due)||!Number.isFinite(Date.parse(due))||new Date(due).toISOString().slice(0,10)!==due))reject();
+  return {key,rowId,kind,text:text.trim(),owner:owner.trim(),due,done};
+}
+function checkedList(raw:unknown,rows:Row[]){
+  if(raw===undefined)return [];
+  if(!Array.isArray(raw)||raw.length>100)reject();
+  const items=raw.map(item=>checkedItem(item,rows));
+  if(new Set(items.map(item=>item.key)).size!==items.length)reject();
+  return items;
+}
 type Entry={id:string;sessionId?:string;title:string;mic:boolean;source:string;rehearsal:boolean;startedAt:number;endedAt?:number;
+  actions?:Item[];actionVersion?:string;
   plan?:Plan;saved:boolean;saveError:boolean;restored:boolean;historyId?:string;shared?:Set<string>;
   markVersion?:number;brief?:Brief;granted:boolean;reads:number;chars:number;citations:string[];
   state:'connecting'|'streaming'|'paused'|'stopping'|'ended'|'interrupted';notice?:string;
@@ -35,7 +53,7 @@ const overlap=(a:Source,b:Source)=>a.pid===b.pid || a.ancestors.includes(b.pid) 
 type Store=ReturnType<typeof archive>;
 function snapshot(m:Entry){
   const {id,title,sessionId,mic,rehearsal,startedAt,endedAt,state,rows,epochs,reads,chars}=m;
-  return {version:1,id,title,sessionId,mic,rehearsal,startedAt,endedAt,state,rows,epochs,reads,chars,marks:[...m.marks],plan:m.plan};
+  return {version:1,id,title,sessionId,mic,rehearsal,startedAt,endedAt,state,rows,epochs,reads,chars,marks:[...m.marks],plan:m.plan,actions:m.actions};
 }
 function restore(raw:unknown):Entry {
   const {version,id,title,sessionId,mic,rehearsal,startedAt,endedAt,state,rows,epochs,reads,chars,marks}=raw as ReturnType<typeof snapshot>;
@@ -55,7 +73,9 @@ function restore(raw:unknown):Entry {
   });
   if(marks.some(key=>typeof key!=='string'||clean[Number(key)-1]?.id!==key))throw Error();
   const ended=state==='ended'&&endedAt!==undefined;
+  const actions=checkedList((raw as {actions?:unknown}).actions,clean);
   return {id,title,sessionId,mic,rehearsal,startedAt,endedAt:endedAt??startedAt+(clean.at(-1)?.atMs??0),state:ended?'ended':'interrupted',
+    actions,actionVersion:randomUUID(),
     notice:ended?undefined:'从本地快照恢复；记录可能不完整，未恢复采集。',source:'本机归档',rows:clean,epochs,marks:new Set(marks),
     plan:savedPlan===undefined?undefined:validatePlan(savedPlan),reads,chars,granted:false,citations:[],saved:true,saveError:false,restored:true,levels:{remote:0,mic:0}};
 }
@@ -93,6 +113,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
     if(m.saved){
       try{store!.remove(m.id);}catch{reject('未能移除本机副本。请检查存储权限。');}
       cancel(m);m.saved=false;m.saveError=false;m.plan=undefined;m.brief=undefined;
+      m.actions=undefined;m.actionVersion=randomUUID();
     }
     for(const other of entries.values())if(other.historyId===m.id)unlink(other);
   }
@@ -109,8 +130,8 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
       exact();
       return {archiveError,meetings:Array.from(entries.values(),entry=>{
         const b=active(entry);
-        const {rows,marks,epochs,target,worker,levels,shared,plan,brief,...info}=entry;
-        return {...info,briefState:b?.card?b.card.feedback??'ready':b?.packet?'read':b?'waiting':'',
+        const {rows,marks,epochs,target,worker,levels,shared,plan,brief,actions,...info}=entry;
+        return {...info,openTasks:actions?.filter(a=>a.kind==='task'&&!a.done).length??0,briefState:b?.card?b.card.feedback??'ready':b?.packet?'read':b?'waiting':'',
           levels:{...levels},markCount:marks.size,sharedCount:shared?.size??0,count:rows.length};
       }).reverse()};
     }
@@ -221,6 +242,30 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
       const prior=m.saved;m.saved=true;flush(m);
       if(m.saveError){m.saved=prior;reject('本机保存失败，请检查磁盘与权限。');}
       return {};
+    }
+    if(action==='readActions'){
+      exact('id');return {version:m.actionVersion??'',items:structuredClone(m.actions??[])};
+    }
+    if(action==='editAction'){
+      exact('id','version','key','item');
+      const {key,item}=args;
+      if(args.version!==(m.actionVersion??''))reject('清单已变化，请重新打开后核对。');
+      const items=[...m.actions??[]];
+      const index=items.findIndex(i=>i.key===key);
+      if(key!==null&&index<0)reject();
+      if(item===null){
+        if(index<0)reject();
+        items.splice(index,1);
+      }else{
+        if(!item||typeof item!=='object'||Object.keys(item).some(k=>!['rowId','kind','text','owner','due','done'].includes(k)))reject();
+        const next=checkedItem({...item,key:key??randomUUID()},m.rows);
+        if(index<0){if(items.length>=100)reject('每场最多 100 项。');items.push(next);}
+        else items[index]=next;
+      }
+      const previous=m.actions;
+      m.actions=items;flush(m);
+      if(m.saveError){m.actions=previous;reject('未能保存清单，已回退。');}
+      m.actionVersion=randomUUID();return {};
     }
     if(action==='readPlan'){exact('id');return {plan:m.plan?structuredClone(m.plan):null};}
     if(action==='authorizeTopic'){
