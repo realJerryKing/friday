@@ -721,8 +721,10 @@ window.__ModuleLoader__.load({
           h('strong',null,phases[response.phase]),response.ids.map(id=>h('button',{key:id,onClick:()=>jump(id)},`#${id} ${clock(rowFor(id).atMs)}`))),
         !blocked&&prompt&&prompt.expires>Date.now()&&prompt.ids.every(rowFor)&&h('article',null,
           h('small',null,cn?'本地追问建议 · 请核对上下文':'Local suggestion · check context'),
-          h('strong',null,hints[prompt.kind]),h('div',{className:'friday-row'},prompt.ids.map(id=>h('button',{key:id,onClick:()=>jump(id)},`#${id} ${clock(rowFor(id).atMs)}`)),
-            button(cn?'略过':'Dismiss',()=>act({action:'dismissPrompt',id:meeting.id,through:prompt.ids[1]})))),
+          h('strong',null,prompt.kind==='basis'?(cn?'刚才的建议基于什么经历？能举一个具体例子吗？':'What experience informed that view? Could you give an example?'):
+            prompt.kind==='contrast'?(cn?'刚才的异议针对哪一点？换个条件，判断会改变吗？':'Which point do you disagree with? Would different conditions change your view?'):hints[prompt.kind]),
+          h('div',{className:'friday-row'},prompt.ids.map(id=>h('button',{key:id,onClick:()=>jump(id)},`#${id} ${clock(rowFor(id).atMs)}`)),
+            button(cn?'略过':'Dismiss',()=>act({action:'dismissPrompt',id:meeting.id,through:prompt.ids.at(-1)})))),
         h(Plan,{rows,t,jump,meeting,local,meetings,groups,busy}),
         h(Actions,{meeting,local,rowFor,jump,cn,act,busy,rows}),
         !busy&&h(Compare,{meeting,meetings,local,rows,jump,cn}),

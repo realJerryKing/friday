@@ -151,6 +151,35 @@ test('return to a discussion: only explicit, current, uncorrected evidence is re
   }
 });
 
+test('response decisions: score waiting, evidence, disagreement and withdrawal on repeated questions',async t=>{
+  const cases:[string[],string,string][]=[
+    [[], 'repeat','1,2'],
+    [['我建议读研'],'basis','1,2,3'],
+    [['我建议读研','我不同意考研'],'contrast','1,2,3,4'],
+    [['我反对读研'],'contrast','1,2,3'],
+    [['我建议读研','例如读研时可以参加实验室项目'],'',''],
+    [['我建议读研','例如读研时可以参加实验室项目','找工作如何准备？'],'',''],
+    [['我建议读研','这回答了我的问题'],'',''],
+    [['我建议读研','更正，刚才说错了'],'',''],
+    [['我建议读研','下一题'],'',''],
+    [['我建议读研','因为读研可以做研究'],'',''],
+  ];
+  for(const [middle,kind,ids] of cases){
+    const f=fixture();t.after(f.dispose);
+    const {id}=await f.act('rehearse',{title:'合成',mic:false});
+    const emit=f.workers[0].event,view=async()=>(await f.status())[0].prompt;
+    emit({kind:'state',state:'streaming'});
+    for(const text of ['读研值得吗？',...middle]){emit(speech(text));assert.equal(await view(),undefined);}
+    emit(speech('再问一次，读研值得吗？'));
+    const cue=await view();assert.equal(cue?.kind??'',kind,middle.join());assert.equal(cue?.ids.join(',')??'',ids);
+    if(kind==='contrast'){
+      await assert.rejects(f.act('dismissPrompt',{id,through:'2'}));
+      await f.act('dismissPrompt',{id,through:cue!.ids.at(-1)});
+    }else emit(speech('我补充一个例子'));
+    assert.equal(await view(),undefined);
+  }
+});
+
 test('response trail scores synthetic turns without claiming resolution or exposing text',async t=>{
   const f=fixture();t.after(f.dispose);
   await f.act('rehearse',{title:'合成',mic:false});

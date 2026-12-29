@@ -276,7 +276,7 @@ function intervention(plan) {
     elapsed = Math.max(elapsed, row.atMs);
     if (plan?.topics.length && !term || minutes2 > 0 && elapsed >= (minutes2 - 2) * 6e4) return clear();
     const raw = row.text.trim();
-    if (/更正|撤回|说错|收回|纠正|改口|作废|不算数|刚才.{0,10}有误|已经回答|解释一下|换个话题|下一题|下一个议题|分别是|两个阶段|不同阶段|我明白了|这个问题解决了|并不矛盾|区别在于|我补充|因为/.test(raw)) return clear();
+    if (/更正|撤回|说错|收回|纠正|改口|作废|不算数|刚才.{0,10}有误|已经回答|解释一下|换个话题|下一题|下一个议题|分别是|两个阶段|不同阶段|我明白了|这个问题(?:已经)?解决了|这回答了我的问题|我的问题已经得到解答|并不矛盾|区别在于|我补充|因为/.test(raw)) return clear();
     const s = raw.replace(/^(?:回到刚才的问题|回到刚才|回到前面的问题|接着刚才的话题|再回到这个问题)[，,：: ]+/u, "");
     const returning = s !== raw;
     if (cue) {
@@ -291,7 +291,19 @@ function intervention(plan) {
     function offer(kind, prior) {
       if (term && !coverage([prior, row], term).count && !(kind === "stages" && /招聘|初筛|录用|求职/.test(term))) return;
       if (kind === "stages" && angles.length === 1) kind = angles[0][0];
-      cue = { kind, ids: [prior.id, row.id], expires: now + 45e3 };
+      let ids = [prior.id, row.id];
+      if (kind === "repeat") {
+        const prev = trail.view(now);
+        if (prev?.ids[0] === prior.id) {
+          if (prev.phase === "supported" || prev.phase === "acknowledged") return clear();
+          if (prev.phase === "reply" || prev.phase === "disputed") {
+            if (row.atMs - prior.atMs >= 12e4 || Number(row.id) - Number(prior.id) > 8) return clear();
+            kind = prev.phase === "reply" ? "basis" : "contrast";
+            ids = [...prev.ids, row.id];
+          }
+        }
+      }
+      cue = { kind, ids, expires: now + 45e3 };
       last = now;
       recent = [];
       anchors.clear();
@@ -320,8 +332,13 @@ function intervention(plan) {
   }
   const trail = responseTrail(term);
   return { push(row, now) {
-    if (!plan?.topics.length || term) trail.push(row, now);
     push(row, now);
+    if (!plan?.topics.length || term) trail.push(row, now);
+    const after = trail.view(now);
+    if (after && after.phase !== "asked") {
+      if (after.phase === "supported" || after.phase === "acknowledged") recent = recent.filter((r) => r.id !== after.ids[0]);
+      for (const [key, a] of anchors) if (a.row.id === after.ids[0]) anchors.delete(key);
+    }
   }, current, clear, response: trail.view };
 }
 function reasoningRole(text) {
@@ -781,7 +798,7 @@ function companion(deps) {
     if (action === "dismissPrompt") {
       exact("id", "through");
       const coach = prompts.get(m);
-      if (!coach || m.state !== "streaming" || typeof args.through !== "string" || coach.current(Date.now())?.ids[1] !== args.through) reject();
+      if (!coach || m.state !== "streaming" || typeof args.through !== "string" || coach.current(Date.now())?.ids.at(-1) !== args.through) reject();
       coach.clear();
       return {};
     }

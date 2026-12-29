@@ -247,7 +247,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
     if(!m)reject('会议不存在。');
     if(action==='dismissPrompt'){
       exact('id','through');const coach=prompts.get(m);
-      if(!coach||m.state!=='streaming'||typeof args.through!=='string'||coach.current(Date.now())?.ids[1]!==args.through)reject();
+      if(!coach||m.state!=='streaming'||typeof args.through!=='string'||coach.current(Date.now())?.ids.at(-1)!==args.through)reject();
       coach.clear();return {};
     }
     // A UI association only: never grant an agent permission to read the transcript.

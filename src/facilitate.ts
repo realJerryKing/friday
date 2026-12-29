@@ -40,7 +40,7 @@ function responseTrail(term?:string){
 }
 // Single private prompt, keyed by source lines. No transcript in the output.
 export function intervention(plan?:{goal:string;topics:{title:string;keyword?:string;done?:boolean;budget:number}[]}){
-  type Cue={kind:'stages'|'premise'|'repeat'|'criteria'|'partnership'|'practice';ids:string[];expires:number};
+  type Cue={kind:'stages'|'premise'|'repeat'|'basis'|'contrast'|'criteria'|'partnership'|'practice';ids:string[];expires:number};
   const focus=plan?.topics.find(t=>!t.done&&t.title.trim());
   const term=focus?.keyword?.trim()||focus?.title.trim();
   const minutes=plan?.topics.reduce((sum,t)=>sum+t.budget,0)??0;
@@ -60,7 +60,7 @@ export function intervention(plan?:{goal:string;topics:{title:string;keyword?:st
     elapsed=Math.max(elapsed,row.atMs);
     if((plan?.topics.length&&!term)||(minutes>0&&elapsed>=(minutes-2)*60000))return clear();
     const raw=row.text.trim();
-    if(/更正|撤回|说错|收回|纠正|改口|作废|不算数|刚才.{0,10}有误|已经回答|解释一下|换个话题|下一题|下一个议题|分别是|两个阶段|不同阶段|我明白了|这个问题解决了|并不矛盾|区别在于|我补充|因为/.test(raw))return clear();
+    if(/更正|撤回|说错|收回|纠正|改口|作废|不算数|刚才.{0,10}有误|已经回答|解释一下|换个话题|下一题|下一个议题|分别是|两个阶段|不同阶段|我明白了|这个问题(?:已经)?解决了|这回答了我的问题|我的问题已经得到解答|并不矛盾|区别在于|我补充|因为/.test(raw))return clear();
     const s=raw.replace(/^(?:回到刚才的问题|回到刚才|回到前面的问题|接着刚才的话题|再回到这个问题)[，,：: ]+/u,'');
     const returning=s!==raw;
     if(cue){
@@ -76,7 +76,19 @@ export function intervention(plan?:{goal:string;topics:{title:string;keyword?:st
     function offer(kind:Cue['kind'],prior:Row){
       if(term&&!coverage([prior,row],term).count&&!(kind==='stages'&&/招聘|初筛|录用|求职/.test(term)))return;
       if(kind==='stages'&&angles.length===1)kind=angles[0][0];
-      cue={kind,ids:[prior.id,row.id],expires:now+45000};last=now;recent=[];anchors.clear();
+      let ids=[prior.id,row.id];
+      if(kind==='repeat'){
+        const prev=trail.view(now);
+        if(prev?.ids[0]===prior.id){
+          if(prev.phase==='supported'||prev.phase==='acknowledged')return clear();
+          if(prev.phase==='reply'||prev.phase==='disputed'){
+            if(row.atMs-prior.atMs>=120000||Number(row.id)-Number(prior.id)>8)return clear();
+            kind=prev.phase==='reply'?'basis':'contrast';
+            ids=[...prev.ids,row.id];
+          }
+        }
+      }
+      cue={kind,ids,expires:now+45000};last=now;recent=[];anchors.clear();
     }
     const hiring=/(招聘|招人|录用|面试).{0,16}(看重|主要看|更看|优先看|重视).{0,8}(项目|作品)/;
     const screening=/(初筛|筛简历|简历筛选).{0,12}(看重|优先|先看|主要看|考虑).{0,8}(院校|学校|学历)/;
@@ -101,8 +113,14 @@ export function intervention(plan?:{goal:string;topics:{title:string;keyword?:st
   }
   const trail=responseTrail(term);
   return {push(row:Row,now:number){
-    if(!plan?.topics.length||term)trail.push(row,now);
+    // Compare a repeated question with the previous trail before replacing it.
     push(row,now);
+    if(!plan?.topics.length||term)trail.push(row,now);
+    const after=trail.view(now);
+    if(after&&after.phase!=='asked'){
+      if(after.phase==='supported'||after.phase==='acknowledged')recent=recent.filter(r=>r.id!==after.ids[0]);
+      for(const [key,a] of anchors)if(a.row.id===after.ids[0])anchors.delete(key);
+    }
   },current,clear,response:trail.view};
 }
 export function reasoningRole(text:string){
