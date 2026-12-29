@@ -9,8 +9,19 @@ import type {preflight} from '../scripts/preflight.ts';
 
 type Source=Awaited<ReturnType<typeof listSources>>[number];
 type Row={id:string;text:string;speaker:string;atMs:number};
+type Plan={goal:string;topics:{title:string;keyword?:string;done?:boolean;budget:number}[];version:number};
+function validatePlan(value:unknown):Plan{
+  const {goal,topics,version}=(value??{}) as Plan;
+  const valid=(s:string,n:number)=>typeof s==='string'&&s.length<=n&&!/[\x00-\x1f\x7f]/.test(s);
+  if(!valid(goal,300)||!Array.isArray(topics)||topics.length>40||!Number.isSafeInteger(version)||version<1)reject();
+  return {goal,version,topics:topics.map(item=>{
+    if(!item||!valid(item.title,240)||!Number.isInteger(item.budget)||item.budget<0||item.budget>1440||
+      (item.keyword!==undefined&&!valid(item.keyword,80))||(item.done!==undefined&&typeof item.done!=='boolean'))reject();
+    const {title,keyword,done,budget}=item;return {title,keyword,done,budget};
+  })};
+}
 type Entry={id:string;sessionId?:string;title:string;mic:boolean;source:string;rehearsal:boolean;startedAt:number;endedAt?:number;
-  saved:boolean;saveError:boolean;restored:boolean;historyId?:string;shared?:Set<string>;
+  plan?:Plan;saved:boolean;saveError:boolean;restored:boolean;historyId?:string;shared?:Set<string>;
   granted:boolean;reads:number;chars:number;citations:string[];
   state:'connecting'|'streaming'|'paused'|'stopping'|'ended'|'interrupted';notice?:string;
   progress?:number;rows:Row[];marks:Set<string>;epochs:number[];target?:Source;worker?:ReturnType<typeof launch>;levels:{remote:number;mic:number}};
@@ -21,10 +32,11 @@ const overlap=(a:Source,b:Source)=>a.pid===b.pid || a.ancestors.includes(b.pid) 
 type Store=ReturnType<typeof archive>;
 function snapshot(m:Entry){
   const {id,title,sessionId,mic,rehearsal,startedAt,endedAt,state,rows,epochs,reads,chars}=m;
-  return {version:1,id,title,sessionId,mic,rehearsal,startedAt,endedAt,state,rows,epochs,reads,chars,marks:[...m.marks]};
+  return {version:1,id,title,sessionId,mic,rehearsal,startedAt,endedAt,state,rows,epochs,reads,chars,marks:[...m.marks],plan:m.plan};
 }
 function restore(raw:unknown):Entry {
   const {version,id,title,sessionId,mic,rehearsal,startedAt,endedAt,state,rows,epochs,reads,chars,marks}=raw as ReturnType<typeof snapshot>;
+  const savedPlan=(raw as {plan?:Plan}).plan;
   const safe=(n:number)=>Number.isSafeInteger(n)&&n>=0;
   if(version!==1||typeof id!=='string'||!/^[a-f0-9-]{36}$/.test(id)||typeof title!=='string'||!title.trim()||title.length>60||
     (sessionId!==undefined&&(typeof sessionId!=='string'||!sessionId||sessionId.length>256||/[\s\x00-\x1f\x7f]/.test(sessionId)))||
@@ -42,7 +54,7 @@ function restore(raw:unknown):Entry {
   const ended=state==='ended'&&endedAt!==undefined;
   return {id,title,sessionId,mic,rehearsal,startedAt,endedAt:endedAt??startedAt+(clean.at(-1)?.atMs??0),state:ended?'ended':'interrupted',
     notice:ended?undefined:'从本地快照恢复；记录可能不完整，未恢复采集。',source:'本机归档',rows:clean,epochs,marks:new Set(marks),
-    reads,chars,granted:false,citations:[],saved:true,saveError:false,restored:true,levels:{remote:0,mic:0}};
+    plan:savedPlan===undefined?undefined:validatePlan(savedPlan),reads,chars,granted:false,citations:[],saved:true,saveError:false,restored:true,levels:{remote:0,mic:0}};
 }
 
 export function companion(deps:{launch:typeof launch;listSources:typeof listSources;preflight:typeof preflight;store?:Store}) {
@@ -72,7 +84,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
   function forget(m:Entry){
     if(m.saved){
       try{store!.remove(m.id);}catch{reject('未能移除本机副本。请检查存储权限。');}
-      cancel(m);m.saved=false;m.saveError=false;
+      cancel(m);m.saved=false;m.saveError=false;m.plan=undefined;
     }
     for(const other of entries.values())if(other.historyId===m.id)unlink(other);
   }
@@ -87,7 +99,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
     const exact=(...keys:string[])=>{if(Object.keys(args).some(k=>k!=='action'&&!keys.includes(k)))reject();};
     if(action==='status'){
       exact();
-      return {archiveError,meetings:Array.from(entries.values(),({rows,marks,epochs,target,worker,levels,shared,...info})=>({...info,levels:{...levels},markCount:marks.size,sharedCount:shared?.size??0,count:rows.length})).reverse()};
+      return {archiveError,meetings:Array.from(entries.values(),({rows,marks,epochs,target,worker,levels,shared,plan,...info})=>({...info,levels:{...levels},markCount:marks.size,sharedCount:shared?.size??0,count:rows.length})).reverse()};
     }
     if(action==='sources'){
       exact();
@@ -196,6 +208,14 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
       const prior=m.saved;m.saved=true;flush(m);
       if(m.saveError){m.saved=prior;reject('本机保存失败，请检查磁盘与权限。');}
       return {};
+    }
+    if(action==='readPlan'){exact('id');return {plan:m.plan?structuredClone(m.plan):null};}
+    if(action==='savePlan'){
+      exact('id','plan');const next=validatePlan(args.plan);
+      if(!m.saved||!store||next.version!==(m.plan?.version??0)+1)reject('请先保存本场会议，或重新读取最新议程。');
+      const old=m.plan;m.plan=next;flush(m);
+      if(m.saveError){m.plan=old;reject('本机保存失败。');}
+      return {version:next.version};
     }
     if(action==='minutes'){exact('id');return {items:minutes(m.rows,m.epochs)};}
     if(action==='share'){

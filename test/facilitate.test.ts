@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {allocation,evidenceHits,planTopics} from '../src/facilitate.ts';
+import {allocation,evidenceHits,planTopics,coverage} from '../src/facilitate.ts';
+test('related concepts, negation, English boundaries and late cues',()=>{
+  const rows=['没有讨论考研','如何读硕士？','读研','研究生','考研','我不同意考研','email'].map((text,i)=>({text,atMs:i,id:String(i)}));
+  const r=coverage(rows,'读研');assert.equal(r.count,5);assert.equal(r.stage,'dispute');assert.equal(r.hits.at(-1)?.id,'5');
+  assert.equal(coverage(rows,'人工智能').count,0);assert.equal(coverage(rows.slice(0,2),'考研').cue,'ask');
+  assert.equal(coverage(rows.slice(2,5),'考研').stage,'initial');
+});
 test('redistribute whole minutes only among pending topics',()=>{
   assert.deepEqual(allocation([10,20,30],[true,false,false],15*60000),{left:45,shares:[0,18,27]});
   assert.deepEqual(allocation([10],[false],720000),{left:0,shares:[0]});

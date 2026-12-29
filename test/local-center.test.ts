@@ -41,6 +41,20 @@ test('damaged archive stays untouched and does not prevent in-memory controls',a
   await f.act('stop',{id});assert.deepEqual(f.workers[0].commands,['stop']);f.dispose();
 });
 
+test('plans require opt-in, resist stale edits and stay out of global status and evidence',async()=>{
+  const disk=new Map();
+  const store={load:()=>structuredClone([...disk.values()]),save:v=>disk.set(v.id,structuredClone(v)),remove:id=>disk.delete(id)};
+  const f=fixture(store),{id}=await f.act('rehearse',{title:'合成',mic:false});
+  const plan={version:1,goal:'private goal',topics:[{title:'test',budget:10,done:true}]};
+  await assert.rejects(f.act('savePlan',{id,plan}),PanelError);
+  await f.act('persist',{id,enabled:true});await f.act('savePlan',{id,plan});
+  await assert.rejects(f.act('savePlan',{id,plan}),PanelError);
+  await assert.rejects(f.act('savePlan',{id,plan:{...plan,version:2,topics:[null]}}),PanelError);
+  assert.ok(!JSON.stringify(await f.status()).includes(plan.goal));f.dispose();
+  const g=fixture(store);assert.equal((await g.act('readPlan',{id})).plan.goal,plan.goal);
+  await g.act('persist',{id,enabled:false});assert.equal((await g.act('readPlan',{id})).plan,null);g.dispose();
+});
+
 test('restart preserves only opted-in rows, marks, binding and usage, never access or workers',async()=>{
   const disk=new Map();
   const store={load:()=>structuredClone([...disk.values()]),save:v=>disk.set(v.id,structuredClone(v)),remove:id=>disk.delete(id)};

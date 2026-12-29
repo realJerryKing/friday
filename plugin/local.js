@@ -229,6 +229,16 @@ function minutes(rows, epochs) {
 }
 
 // src/local-center.ts
+function validatePlan(value) {
+  const { goal, topics, version } = value ?? {};
+  const valid = (s, n) => typeof s === "string" && s.length <= n && !/[\x00-\x1f\x7f]/.test(s);
+  if (!valid(goal, 300) || !Array.isArray(topics) || topics.length > 40 || !Number.isSafeInteger(version) || version < 1) reject();
+  return { goal, version, topics: topics.map((item) => {
+    if (!item || !valid(item.title, 240) || !Number.isInteger(item.budget) || item.budget < 0 || item.budget > 1440 || item.keyword !== void 0 && !valid(item.keyword, 80) || item.done !== void 0 && typeof item.done !== "boolean") reject();
+    const { title, keyword, done, budget } = item;
+    return { title, keyword, done, budget };
+  }) };
+}
 var PanelError = class extends Error {
 };
 function reject(message = "请求无效，请刷新后重试。") {
@@ -237,10 +247,11 @@ function reject(message = "请求无效，请刷新后重试。") {
 var overlap = (a, b) => a.pid === b.pid || a.ancestors.includes(b.pid) || b.ancestors.includes(a.pid);
 function snapshot(m) {
   const { id, title, sessionId, mic, rehearsal, startedAt, endedAt, state, rows, epochs, reads, chars } = m;
-  return { version: 1, id, title, sessionId, mic, rehearsal, startedAt, endedAt, state, rows, epochs, reads, chars, marks: [...m.marks] };
+  return { version: 1, id, title, sessionId, mic, rehearsal, startedAt, endedAt, state, rows, epochs, reads, chars, marks: [...m.marks], plan: m.plan };
 }
 function restore(raw) {
   const { version, id, title, sessionId, mic, rehearsal, startedAt, endedAt, state, rows, epochs, reads, chars, marks } = raw;
+  const savedPlan = raw.plan;
   const safe = (n) => Number.isSafeInteger(n) && n >= 0;
   if (version !== 1 || typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id) || typeof title !== "string" || !title.trim() || title.length > 60 || sessionId !== void 0 && (typeof sessionId !== "string" || !sessionId || sessionId.length > 256 || /[\s\x00-\x1f\x7f]/.test(sessionId)) || typeof mic !== "boolean" || typeof rehearsal !== "boolean" || !safe(startedAt) || endedAt !== void 0 && !safe(endedAt) || !safe(reads) || reads > 30 || !safe(chars) || chars > 3e3 * reads || !Array.isArray(rows) || rows.length > 1e5 || !Array.isArray(epochs) || epochs.length > rows.length + 1 || epochs.some((n, i) => !safe(n) || n > rows.length || i > 0 && n <= epochs[i - 1]) || !Array.isArray(marks) || marks.length > rows.length) throw Error();
   let size = 0;
@@ -264,6 +275,7 @@ function restore(raw) {
     rows: clean,
     epochs,
     marks: new Set(marks),
+    plan: savedPlan === void 0 ? void 0 : validatePlan(savedPlan),
     reads,
     chars,
     granted: false,
@@ -323,6 +335,7 @@ function companion(deps) {
       cancel(m);
       m.saved = false;
       m.saveError = false;
+      m.plan = void 0;
     }
     for (const other of entries.values()) if (other.historyId === m.id) unlink(other);
   }
@@ -345,7 +358,7 @@ function companion(deps) {
     };
     if (action === "status") {
       exact();
-      return { archiveError, meetings: Array.from(entries.values(), ({ rows, marks, epochs, target, worker, levels, shared, ...info }) => ({ ...info, levels: { ...levels }, markCount: marks.size, sharedCount: shared?.size ?? 0, count: rows.length })).reverse() };
+      return { archiveError, meetings: Array.from(entries.values(), ({ rows, marks, epochs, target, worker, levels, shared, plan, ...info }) => ({ ...info, levels: { ...levels }, markCount: marks.size, sharedCount: shared?.size ?? 0, count: rows.length })).reverse() };
     }
     if (action === "sources") {
       exact();
@@ -501,6 +514,23 @@ function companion(deps) {
         reject("本机保存失败，请检查磁盘与权限。");
       }
       return {};
+    }
+    if (action === "readPlan") {
+      exact("id");
+      return { plan: m.plan ? structuredClone(m.plan) : null };
+    }
+    if (action === "savePlan") {
+      exact("id", "plan");
+      const next = validatePlan(args.plan);
+      if (!m.saved || !store || next.version !== (m.plan?.version ?? 0) + 1) reject("请先保存本场会议，或重新读取最新议程。");
+      const old = m.plan;
+      m.plan = next;
+      flush(m);
+      if (m.saveError) {
+        m.plan = old;
+        reject("本机保存失败。");
+      }
+      return { version: next.version };
     }
     if (action === "minutes") {
       exact("id");

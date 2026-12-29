@@ -465,6 +465,29 @@
   }
 
   // src/facilitate.ts
+  var concepts = [["读研", "研究生", "考研", "读硕士"], ["就业", "求职", "找工作", "招聘"], ["项目经验", "实践机会", "工程实践", "项目经历"], ["人工智能", "大模型", "ai"], ["芯片验证", "硬件验证", "芯片测试"], ["本科生", "大学生", "本科阶段"]];
+  var norm = (s) => s.normalize("NFKC").toLowerCase();
+  var contains = (s, k) => k === "ai" ? /(?:^|[^a-z0-9])ai(?![a-z0-9])/.test(s) : s.includes(k);
+  function coverage(rows, term) {
+    const key = norm(term.trim());
+    const groups = concepts.filter((group) => group.some((k) => contains(key, k)));
+    const hits = [];
+    let count = 0, dispute, decision, question2;
+    if (key) for (const row of rows) {
+      const s = norm(row.text);
+      if (!contains(s, key) && !groups.some((group) => group.some((k) => contains(s, k)))) continue;
+      if (/(?:没有|还没|尚未|暂不|不再|未曾).{0,5}(?:讨论|谈及|提到|涉及)/u.test(s)) continue;
+      count++;
+      if (hits.length < 3) hits.push(row);
+      if (/[?？]|如何|能否|为什么|怎么办/u.test(s)) question2 = row;
+      else if (/不同意|我反对|有分歧|不赞成/u.test(s) && !/没有分歧|并非不同意|不是不同意/.test(s)) dispute = row;
+      else if (/^(我们|大家|会议)?(一致|最终|已)?(决定|确定|通过了)/u.test(s.trim())) decision = row;
+    }
+    const focus = dispute ?? question2 ?? decision;
+    if (focus && !hits.includes(focus)) hits[2] = focus;
+    const stage = dispute ? "dispute" : decision ? "decision" : count >= 4 ? "repeated" : count >= 2 ? "initial" : count ? "mention" : "none";
+    return { hits, count, stage, cue: dispute ? "compare" : question2 ? "ask" : decision ? "verify" : count ? "example" : "invite", focus };
+  }
   function planTopics(text, name) {
     const { entries, warnings } = parseAgenda(text, name);
     if (warnings.length || !entries.length || entries.length > 40) throw Error();
@@ -472,16 +495,6 @@
       title: topic || speaker || "—",
       budget: startMin !== null && endMin > startMin ? endMin - startMin : 0
     }));
-  }
-  function evidenceHits(rows, term) {
-    const needle = term.trim().toLowerCase();
-    if (!needle) return [];
-    const hits = [];
-    for (const row of rows) if (row.text.toLowerCase().includes(needle)) {
-      hits.push(row);
-      if (hits.length === 3) break;
-    }
-    return hits;
   }
   function allocation(budgets, done, elapsedMs) {
     const total = budgets.reduce((a, b) => a + b, 0);
@@ -1233,9 +1246,38 @@
           )
         );
       }
-      function Plan({ rows, t, jump }) {
+      function Plan({ rows, t, jump, meeting, local }) {
         const cn = t("title") === "会议中心", [goal, setGoal] = useState(""), [topics, set] = useState([]), [failed, fail] = useState(false), [pending, wait] = useState(false);
         const [open, show] = useState(false);
+        const [version, stamp] = useState(0), [message, notify] = useState("");
+        const saved = !!meeting?.saved;
+        useEffect(() => {
+          if (!saved) {
+            stamp(0);
+            notify("");
+          }
+        }, [saved]);
+        async function sync(write) {
+          wait(true);
+          notify("");
+          try {
+            const args = write ? { action: "savePlan", id: meeting.id, plan: { goal, topics, version: version + 1 } } : { action: "readPlan", id: meeting.id };
+            const result = await local.call(args, AbortSignal.timeout(8e3));
+            if (write) {
+              stamp(result.version);
+              notify(cn ? "已保存点击时的版本" : "Snapshot saved");
+            } else if (result.plan) {
+              setGoal(result.plan.goal);
+              set(result.plan.topics);
+              stamp(result.plan.version);
+              notify(cn ? "已读取" : "Loaded");
+            } else notify(cn ? "没有已保存议程" : "No saved plan");
+          } catch {
+            notify(cn ? "同步失败，请检查保存权限或重新读取最新版本。" : "Check storage or reload the latest version.");
+          } finally {
+            wait(false);
+          }
+        }
         const elapsed = React.useMemo(() => rows.reduce((n, r) => Math.max(n, r.endMs ?? r.atMs), 0), [rows]);
         const { left, shares } = allocation(topics.map((x) => x.budget), topics.map((x) => x.done), elapsed);
         function update(i, change) {
@@ -1261,7 +1303,8 @@
             if (e.target === e.currentTarget) show(e.currentTarget.open);
           } },
           h("summary", null, cn ? "会议目标与动态议程" : "Goal & agenda"),
-          h("small", null, cn ? "仅当前面板。按末条发言时间估算余量；关键词命中不是完成。上传会替换议题。" : "Panel only. Estimates use last speech time. Hits do not imply completion. Upload replaces topics."),
+          h("small", null, cn ? "默认仅当前面板。按末条发言估算余量。词组关联仅供核对，导入或读取会替换议题。" : "Temporary by default. Estimates use last speech. Related terms are clues only. Load replaces topics."),
+          saved && h("div", { className: "friday-row" }, button(cn ? "保存本场议程" : "Save plan", () => sync(true), pending), button(cn ? "读取并替换" : "Load & replace", () => sync(false), pending), h("small", { role: "status" }, message)),
           h(
             "div",
             { className: "friday-row" },
@@ -1271,12 +1314,14 @@
           ),
           failed && h(Alert, { message: cn ? "日程需为 CSV、JSON 或文本，最多 40 项、64 KiB。" : "Use CSV, JSON or text, ≤40 entries and 64 KiB." }),
           !!topics.length && h("strong", null, `${topics.filter((x) => x.done).length}/${topics.length} · ${cn ? "预计剩余" : "Remaining"} ${left} min`),
-          open && topics.map((x, i) => h(Topic, { key: i, x, i, rows, update, jump, cn, share: shares[i], remove: () => set(topics.filter((_, j) => i !== j)) }))
+          open && topics.map((x, i) => h(Topic, { key: i, x, i, rows, update, jump, cn, goal, share: shares[i], remove: () => set(topics.filter((_, j) => i !== j)) }))
         );
       }
-      function Topic({ x, i, rows, update, jump, cn, share, remove }) {
+      function Topic({ x, i, rows, update, jump, cn, goal, share, remove }) {
         const term = x.keyword ?? x.title;
-        const hits = React.useMemo(() => evidenceHits(rows, term), [rows, term]);
+        const { hits, stage, cue, count, focus } = React.useMemo(() => coverage(rows, term), [rows, term]);
+        const labels = cn ? { none: "暂无关联", mention: "提及", initial: "初步涉及", repeated: "多次涉及", decision: "决定线索", dispute: "分歧线索" } : { none: "No hits", mention: "Mention", initial: "Initial", repeated: "Repeated", decision: "Possible decision", dispute: "Possible disagreement" };
+        const prompts = cn ? { compare: "请双方各举一个例子，比较适用条件。", ask: "这个问题是否已有回应？请核对后再追问。", verify: "请确认决定是否仍有效，谁来跟进？", example: "能否给出一个实际案例？", invite: "邀请嘉宾简述看法。" } : { compare: "Compare examples and their assumptions.", ask: "Check for a reply before following up.", verify: "Confirm the decision and owner.", example: "Ask for a concrete example.", invite: "Invite a perspective." };
         return h(
           "article",
           null,
@@ -1295,7 +1340,9 @@
             check(cn ? "确认完成" : "Confirmed", !!x.done, (done) => update(i, { done })),
             !x.done && h("small", null, `${cn ? "建议" : "Suggested"} ${share} min`)
           ),
-          hits.length ? hits.map((r) => h("div", { key: r.id }, button(`#${r.id} ${clock(r.atMs)}`, () => jump(r.id), false, "friday-cite"), r.text.slice(0, 120))) : h("small", null, cn ? "尚无匹配原文" : "No literal matches")
+          term && h("small", null, `${labels[stage]} · ${count}`),
+          term && !x.done && h("p", null, goal ? `${goal.slice(0, 60)} · ` : "", focus ? `#${focus.id} ` : "", share ? prompts[cue] : cn ? "无剩余配额，建议转为会后跟进。" : "No time allocated; consider follow-up."),
+          hits.map((r) => h("div", { key: r.id }, button(`#${r.id} ${clock(r.atMs)}`, () => jump(r.id), false, "friday-cite"), r.text.slice(0, 120)))
         );
       }
       function Transcript({ meeting, local, t, act, busy, revision }) {
@@ -1417,7 +1464,7 @@
         return h(
           "section",
           { style: { marginTop: 14 } },
-          h(Plan, { rows, t, jump }),
+          h(Plan, { rows, t, jump, meeting, local }),
           h(
             "div",
             { className: "friday-row" },
