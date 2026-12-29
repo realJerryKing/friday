@@ -717,11 +717,12 @@ window.__ModuleLoader__.load({
         {criteria:'With comparable projects, how would school background affect screening, and why?',partnership:'Could employers and schools design a project that demonstrates engineering skills at screening?',practice:'With one term to prepare, what skill should a student practise and show on a CV?',stages:'Screening and hiring may differ. What project would help an applicant pass the first screen?',premise:'Would these recommendations differ under the same assumptions?',repeat:'This question came up again. What still needs an example?'}
       return h('section', { style: { marginTop: 14 } },
         !blocked&&response&&response.expires>Date.now()&&response.ids.every(rowFor)&&h('div',{className:'friday-row'},
-          h('small',null,cn?'最近问题 · 仅词面线索，不代表共识':'Latest question · wording only, not consensus'),
+          h('small',null,response.inferred?(cn?'可能相关 · 回应未指明议题':'Possible link · topic not stated'):(cn?'最近问题 · 仅词面线索，不代表共识':'Latest question · wording only, not consensus')),
           h('strong',null,phases[response.phase]),response.ids.map(id=>h('button',{key:id,onClick:()=>jump(id)},`#${id} ${clock(rowFor(id).atMs)}`))),
         !blocked&&prompt&&prompt.expires>Date.now()&&prompt.ids.every(rowFor)&&h('article',null,
           h('small',null,cn?'本地追问建议 · 请核对上下文':'Local suggestion · check context'),
-          h('strong',null,prompt.kind==='basis'?(cn?'刚才的建议基于什么经历？能举一个具体例子吗？':'What experience informed that view? Could you give an example?'):
+          h('strong',null,prompt.inferred&&prompt.kind==='basis'?(cn?'刚才提到的成本是指读研吗？如果是，能举例说明怎么算吗？':'Was that cost about graduate study? If so, could you give an example?'):
+            prompt.kind==='basis'?(cn?'刚才的建议基于什么经历？能举一个具体例子吗？':'What experience informed that view? Could you give an example?'):
             prompt.kind==='contrast'?(cn?'刚才的异议针对哪一点？换个条件，判断会改变吗？':'Which point do you disagree with? Would different conditions change your view?'):hints[prompt.kind]),
           h('div',{className:'friday-row'},prompt.ids.map(id=>h('button',{key:id,onClick:()=>jump(id)},`#${id} ${clock(rowFor(id).atMs)}`)),
             button(cn?'略过':'Dismiss',()=>act({action:'dismissPrompt',id:meeting.id,through:prompt.ids.at(-1)})))),

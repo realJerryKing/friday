@@ -494,12 +494,12 @@
     }
     return Array.from(groups, ([alias, group]) => ({ alias, ...group }));
   }
-  var concepts = [["读研", "研究生", "考研", "读硕士"], ["就业", "求职", "找工作", "招聘"], ["项目经验", "实践机会", "工程实践", "项目经历"], ["人工智能", "大模型", "ai"], ["芯片验证", "硬件验证", "芯片测试"], ["本科生", "大学生", "本科阶段"]];
+  var concepts = [["读研", "研究生", "考研", "读硕士", "念硕士"], ["就业", "求职", "找工作", "招聘"], ["项目经验", "实践机会", "工程实践", "项目经历"], ["人工智能", "大模型", "ai"], ["芯片验证", "硬件验证", "芯片测试"], ["本科生", "大学生", "本科阶段"]];
   var norm = (s) => s.normalize("NFKC").toLowerCase();
   var contains = (s, k) => k === "ai" ? /(?:^|[^a-z0-9])ai(?![a-z0-9])/.test(s) : s.includes(k);
   function questionKey(s) {
     const q = s.replace(/^(?:我再问一下|再问一次|请问|那么|所以)[, ]?/, "").replace(/[?。!]+$/u, "").replace(/\s/gu, "");
-    if (/^(?:(?:读研|读硕士|读研究生)(?:值得吗|值不值得|是否值得)|值不值得(?:读研|读硕士|读研究生))$/.test(q)) return "grad:value";
+    if (/^(?:(?:读研|读硕士|念硕士|读研究生)(?:到底)?(?:值得吗|值不值得|是否值得|划不划算|划算吗)|值不值得(?:读研|读硕士|念硕士|读研究生))$/.test(q)) return "grad:value";
     if (/^(?:读研|读硕士|读研究生)(?:如何|怎么)(?:选|选择)方向$/.test(q)) return "grad:direction";
     if (/^(?:找工作|求职)(?:如何|怎么)准备$/.test(q)) return "job:prepare";
     return q;
@@ -1876,7 +1876,7 @@
           !blocked && response && response.expires > Date.now() && response.ids.every(rowFor) && h(
             "div",
             { className: "friday-row" },
-            h("small", null, cn ? "最近问题 · 仅词面线索，不代表共识" : "Latest question · wording only, not consensus"),
+            h("small", null, response.inferred ? cn ? "可能相关 · 回应未指明议题" : "Possible link · topic not stated" : cn ? "最近问题 · 仅词面线索，不代表共识" : "Latest question · wording only, not consensus"),
             h("strong", null, phases[response.phase]),
             response.ids.map((id2) => h("button", { key: id2, onClick: () => jump(id2) }, `#${id2} ${clock(rowFor(id2).atMs)}`))
           ),
@@ -1884,7 +1884,7 @@
             "article",
             null,
             h("small", null, cn ? "本地追问建议 · 请核对上下文" : "Local suggestion · check context"),
-            h("strong", null, prompt.kind === "basis" ? cn ? "刚才的建议基于什么经历？能举一个具体例子吗？" : "What experience informed that view? Could you give an example?" : prompt.kind === "contrast" ? cn ? "刚才的异议针对哪一点？换个条件，判断会改变吗？" : "Which point do you disagree with? Would different conditions change your view?" : hints[prompt.kind]),
+            h("strong", null, prompt.inferred && prompt.kind === "basis" ? cn ? "刚才提到的成本是指读研吗？如果是，能举例说明怎么算吗？" : "Was that cost about graduate study? If so, could you give an example?" : prompt.kind === "basis" ? cn ? "刚才的建议基于什么经历？能举一个具体例子吗？" : "What experience informed that view? Could you give an example?" : prompt.kind === "contrast" ? cn ? "刚才的异议针对哪一点？换个条件，判断会改变吗？" : "Which point do you disagree with? Would different conditions change your view?" : hints[prompt.kind]),
             h(
               "div",
               { className: "friday-row" },

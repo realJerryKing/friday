@@ -21,6 +21,14 @@ const contract:Scene[]=[
   ['answered',[q],['我建议读研'],['例如读研时可以做实验'],[again]],
   ['reported-screen',[hire],['据说初筛优先考虑院校']],
   ['quoted-screen',['「初筛优先考虑院校」'],[hire]],
+  ['spoken-value',[q],['念硕士划算吗？',card('repeat',1,2)],['@dismiss']],
+  ['adjacent',['念硕士到底划不划算？'],['我的建议是评估一下机会成本'],[q,card('basis',1,2,3)],['@pause']],
+  ['competing',[job],[q],['我建议先算算时间成本'],[again,card('repeat',2,4)]],
+  ['late',[q],['@15001'],['我建议先算算时间成本'],[again,card('repeat',1,3)]],
+  ['interrupted',[q],['等一下'],['我建议先算算时间成本'],[again,card('repeat',1,4)]],
+  ['quoted-cost',[q],['听说有人说我建议先算算时间成本'],[again,card('repeat',1,3)]],
+  ['unrelated',[q],['我建议先调一下音量'],[again,card('repeat',1,3)]],
+  ['qualified',[q],['在职念硕士到底划不划算？']],
 ];
 // Keep difficult probes separate from release gates; never count an absent suggestion as a correct withdrawal.
 const probes:Scene[]=[
@@ -90,6 +98,10 @@ for(const [suite,scenes] of [['contract',contract],['probes',probes]] as const){
             emit({kind:'upsert',row:{text:input,speaker:'应用音频',atMs:Date.now()-start}});
           }
           const m=(await act('status')).meetings![0];assert.equal(m.reads,0);
+          if(suite==='contract'){
+            assert.equal(!!m.response?.inferred,name==='adjacent'&&i===1,name);
+            assert.equal(!!m.prompt?.inferred,name==='adjacent'&&i===2,name);
+          }
           s.observe(`${name}/${i+1}`,expected,m.prompt,previous,!!actual);
           previous=expected;actual=m.prompt;
         }

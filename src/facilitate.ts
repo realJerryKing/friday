@@ -4,12 +4,13 @@ type Row={id:string;text:string;atMs:number};
 function responseTrail(term?:string){
   type Phase='asked'|'reply'|'supported'|'disputed'|'acknowledged';
   let q:Row|undefined,topic='',seen=0,phase:Phase='asked',ids:string[]=[];
-  function reset(){q=undefined;ids=[];}
+  let inferred=false;
+  function reset(){q=undefined;ids=[];inferred=false;}
   function view(now:number){
     if(q&&now-seen>=120000)reset();
-    return q?{phase,ids:[...ids],expires:seen+120000}:undefined;
+    return q?{phase,ids:[...ids],expires:seen+120000,...(inferred?{inferred:true}:{})}:undefined;
   }
-  function push(row:Row,now:number){
+  function push(row:Row,now:number,unambiguous:boolean){
     view(now);
     const s=row.text.trim();
     if(/更正|撤回|收回|纠正|说错|改口|作废|刚才.{0,10}有误|换个话题|下一题|下一个议题/.test(s))return reset();
@@ -23,6 +24,12 @@ function responseTrail(term?:string){
       q=row;topic=key;seen=now;phase='asked';ids=[row.id];return;
     }
     if(!q)return;
+    // Omitted subject: one narrow decision criterion, not a general adjacency rule.
+    if(unambiguous&&phase==='asked'&&Number(row.id)===Number(q.id)+1&&
+       now-seen<=15000&&row.atMs-q.atMs<=15000&&questionKey(norm(q.text.trim()))==='grad:value'&&
+       /^(?:我建议|我的建议是)(?:先)?(?:算算|算一下|考虑一下|评估一下)(?:时间|机会)成本[。！!]*$/.test(s)){
+      inferred=true;phase='reply';ids.push(row.id);return;
+    }
     if(/^(?:谢谢[，, ]*)?(?:这个问题已经解决了|这个问题解决了|这回答了我的问题|我的问题已经得到解答)[。！!]*$/.test(s)){
       if((phase==='reply'||phase==='supported')&&Number(row.id)===Number(ids.at(-1))+1){phase='acknowledged';ids.push(row.id);}
       return;
@@ -40,7 +47,7 @@ function responseTrail(term?:string){
 }
 // Single private prompt, keyed by source lines. No transcript in the output.
 export function intervention(plan?:{goal:string;topics:{title:string;keyword?:string;done?:boolean;budget:number}[]}){
-  type Cue={kind:'stages'|'premise'|'repeat'|'basis'|'contrast'|'criteria'|'partnership'|'practice';ids:string[];expires:number};
+  type Cue={kind:'stages'|'premise'|'repeat'|'basis'|'contrast'|'criteria'|'partnership'|'practice';ids:string[];expires:number;inferred?:boolean};
   const focus=plan?.topics.find(t=>!t.done&&t.title.trim());
   const term=focus?.keyword?.trim()||focus?.title.trim();
   const minutes=plan?.topics.reduce((sum,t)=>sum+t.budget,0)??0;
@@ -76,7 +83,7 @@ export function intervention(plan?:{goal:string;topics:{title:string;keyword?:st
     function offer(kind:Cue['kind'],prior:Row){
       if(term&&!coverage([prior,row],term).count&&!(kind==='stages'&&/招聘|初筛|录用|求职/.test(term)))return;
       if(kind==='stages'&&angles.length===1)kind=angles[0][0];
-      let ids=[prior.id,row.id];
+      let ids=[prior.id,row.id],inferred=false;
       if(kind==='repeat'){
         const prev=trail.find(prior.id,now);
         if(prev?.ids[0]===prior.id){
@@ -85,10 +92,11 @@ export function intervention(plan?:{goal:string;topics:{title:string;keyword?:st
             if(row.atMs-prior.atMs>=120000||Number(row.id)-Number(prior.id)>8)return clear();
             kind=prev.phase==='reply'?'basis':'contrast';
             ids=[...prev.ids,row.id];
+            inferred=!!prev.inferred;
           }
         }
       }
-      cue={kind,ids,expires:now+45000};last=now;recent=[];anchors.clear();
+      cue={kind,ids,expires:now+45000,...(inferred?{inferred:true}:{})};last=now;recent=[];anchors.clear();
     }
     const hiring=/(招聘|招人|录用|面试).{0,16}(看重|主要看|更看|优先看|重视).{0,8}(项目|作品)/;
     const screening=/(初筛|筛简历|简历筛选).{0,12}(看重|优先|先看|主要看|考虑).{0,8}(院校|学校|学历)/;
@@ -186,7 +194,7 @@ export function participation(rows:readonly Row[],labels:ReadonlyMap<string,stri
   }
   return Array.from(groups,([alias,group])=>({alias,...group}));
 }
-const concepts=[['读研','研究生','考研','读硕士'],['就业','求职','找工作','招聘'],['项目经验','实践机会','工程实践','项目经历'],['人工智能','大模型','ai'],['芯片验证','硬件验证','芯片测试'],['本科生','大学生','本科阶段']];
+const concepts=[['读研','研究生','考研','读硕士','念硕士'],['就业','求职','找工作','招聘'],['项目经验','实践机会','工程实践','项目经历'],['人工智能','大模型','ai'],['芯片验证','硬件验证','芯片测试'],['本科生','大学生','本科阶段']];
 const norm=(s:string)=>s.normalize('NFKC').toLowerCase();
 const contains=(s:string,k:string)=>k==='ai'?/(?:^|[^a-z0-9])ai(?![a-z0-9])/.test(s):s.includes(k);
 // One short trail per known subject. Only the newest question is visible in status.
@@ -213,7 +221,7 @@ function parallelResponses(term?:string){
     }
     const track=tracks.get(key);
     if(!track)return;
-    track.push(row,now);
+    track.push(row,now,tracks.size===1&&latest===key);
     return track.view(now);
   }
   function find(id:string,now:number){
@@ -226,7 +234,7 @@ function parallelResponses(term?:string){
 // Full templates only: qualifiers, negations and comparisons must survive matching.
 function questionKey(s:string){
   const q=s.replace(/^(?:我再问一下|再问一次|请问|那么|所以)[, ]?/,'').replace(/[?。!]+$/u,'').replace(/\s/gu,'');
-  if(/^(?:(?:读研|读硕士|读研究生)(?:值得吗|值不值得|是否值得)|值不值得(?:读研|读硕士|读研究生))$/.test(q))return 'grad:value';
+  if(/^(?:(?:读研|读硕士|念硕士|读研究生)(?:到底)?(?:值得吗|值不值得|是否值得|划不划算|划算吗)|值不值得(?:读研|读硕士|念硕士|读研究生))$/.test(q))return 'grad:value';
   if(/^(?:读研|读硕士|读研究生)(?:如何|怎么)(?:选|选择)方向$/.test(q))return 'grad:direction';
   if(/^(?:找工作|求职)(?:如何|怎么)准备$/.test(q))return 'job:prepare';
   return q;

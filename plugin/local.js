@@ -203,15 +203,17 @@ function evidence(rows, marks, epochs, args) {
 // src/facilitate.ts
 function responseTrail(term) {
   let q, topic = "", seen = 0, phase = "asked", ids = [];
+  let inferred = false;
   function reset() {
     q = void 0;
     ids = [];
+    inferred = false;
   }
   function view(now) {
     if (q && now - seen >= 12e4) reset();
-    return q ? { phase, ids: [...ids], expires: seen + 12e4 } : void 0;
+    return q ? { phase, ids: [...ids], expires: seen + 12e4, ...inferred ? { inferred: true } : {} } : void 0;
   }
-  function push(row, now) {
+  function push(row, now, unambiguous) {
     view(now);
     const s = row.text.trim();
     if (/更正|撤回|收回|纠正|说错|改口|作废|刚才.{0,10}有误|换个话题|下一题|下一个议题/.test(s)) return reset();
@@ -230,6 +232,12 @@ function responseTrail(term) {
       return;
     }
     if (!q) return;
+    if (unambiguous && phase === "asked" && Number(row.id) === Number(q.id) + 1 && now - seen <= 15e3 && row.atMs - q.atMs <= 15e3 && questionKey(norm(q.text.trim())) === "grad:value" && /^(?:我建议|我的建议是)(?:先)?(?:算算|算一下|考虑一下|评估一下)(?:时间|机会)成本[。！!]*$/.test(s)) {
+      inferred = true;
+      phase = "reply";
+      ids.push(row.id);
+      return;
+    }
     if (/^(?:谢谢[，, ]*)?(?:这个问题已经解决了|这个问题解决了|这回答了我的问题|我的问题已经得到解答)[。！!]*$/.test(s)) {
       if ((phase === "reply" || phase === "supported") && Number(row.id) === Number(ids.at(-1)) + 1) {
         phase = "acknowledged";
@@ -291,7 +299,7 @@ function intervention(plan) {
     function offer(kind, prior) {
       if (term && !coverage([prior, row], term).count && !(kind === "stages" && /招聘|初筛|录用|求职/.test(term))) return;
       if (kind === "stages" && angles.length === 1) kind = angles[0][0];
-      let ids = [prior.id, row.id];
+      let ids = [prior.id, row.id], inferred = false;
       if (kind === "repeat") {
         const prev = trail.find(prior.id, now);
         if (prev?.ids[0] === prior.id) {
@@ -300,10 +308,11 @@ function intervention(plan) {
             if (row.atMs - prior.atMs >= 12e4 || Number(row.id) - Number(prior.id) > 8) return clear();
             kind = prev.phase === "reply" ? "basis" : "contrast";
             ids = [...prev.ids, row.id];
+            inferred = !!prev.inferred;
           }
         }
       }
-      cue = { kind, ids, expires: now + 45e3 };
+      cue = { kind, ids, expires: now + 45e3, ...inferred ? { inferred: true } : {} };
       last = now;
       recent = [];
       anchors.clear();
@@ -374,7 +383,7 @@ function reasoningWindow() {
   }
   return { push, select };
 }
-var concepts = [["读研", "研究生", "考研", "读硕士"], ["就业", "求职", "找工作", "招聘"], ["项目经验", "实践机会", "工程实践", "项目经历"], ["人工智能", "大模型", "ai"], ["芯片验证", "硬件验证", "芯片测试"], ["本科生", "大学生", "本科阶段"]];
+var concepts = [["读研", "研究生", "考研", "读硕士", "念硕士"], ["就业", "求职", "找工作", "招聘"], ["项目经验", "实践机会", "工程实践", "项目经历"], ["人工智能", "大模型", "ai"], ["芯片验证", "硬件验证", "芯片测试"], ["本科生", "大学生", "本科阶段"]];
 var norm = (s) => s.normalize("NFKC").toLowerCase();
 var contains = (s, k) => k === "ai" ? /(?:^|[^a-z0-9])ai(?![a-z0-9])/.test(s) : s.includes(k);
 function parallelResponses(term) {
@@ -406,7 +415,7 @@ function parallelResponses(term) {
     }
     const track = tracks.get(key);
     if (!track) return;
-    track.push(row, now);
+    track.push(row, now, tracks.size === 1 && latest === key);
     return track.view(now);
   }
   function find(id, now) {
@@ -419,7 +428,7 @@ function parallelResponses(term) {
 }
 function questionKey(s) {
   const q = s.replace(/^(?:我再问一下|再问一次|请问|那么|所以)[, ]?/, "").replace(/[?。!]+$/u, "").replace(/\s/gu, "");
-  if (/^(?:(?:读研|读硕士|读研究生)(?:值得吗|值不值得|是否值得)|值不值得(?:读研|读硕士|读研究生))$/.test(q)) return "grad:value";
+  if (/^(?:(?:读研|读硕士|念硕士|读研究生)(?:到底)?(?:值得吗|值不值得|是否值得|划不划算|划算吗)|值不值得(?:读研|读硕士|念硕士|读研究生))$/.test(q)) return "grad:value";
   if (/^(?:读研|读硕士|读研究生)(?:如何|怎么)(?:选|选择)方向$/.test(q)) return "grad:direction";
   if (/^(?:找工作|求职)(?:如何|怎么)准备$/.test(q)) return "job:prepare";
   return q;
