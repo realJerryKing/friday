@@ -41,7 +41,7 @@ export function apply(ctx) {
   ctx.tools.register({name:'friday',description,host:'independent',
     parameters:{type:'object',required:['action'],additionalProperties:false,
       properties:{action:{type:'string',enum:actions},id:{type:'string',enum:ids}}},
-    async execute(args,exec) { return {...run(args,exec.signal),version:'0.3.0-alpha.1'} },
+    async execute(args,exec) { return {...run(args,exec.signal),version:'0.3.5-alpha.1'} },
     output:{schema:{type:'object',required:['meetings'],properties:{version:{type:'string'},meetings:{type:'array',items:{type:'object',additionalProperties:true}}}},
       render:(_,value)=>[{type:'text',text:JSON.stringify(value)}]}})
 }

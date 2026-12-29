@@ -4,6 +4,30 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const { createElement: h, useState, useRef, useEffect } = React
     const ns = 'friday.rehearsal'
+    const kind = 'friday-meeting'
+    async function openMeeting(ctx, local, meeting, signal) {
+      const sessionId = meeting.sessionId || await ctx.sessions.create({})
+      if (!meeting.sessionId) {
+        await local.call({action:'bind', id:meeting.id, sessionId}, AbortSignal.timeout(8000))
+        local.pendingNames.add(sessionId)
+        await local.run()
+      }
+      await ctx.sessions.using(sessionId, {source:'controllerOperation'}, async ref => {
+        const {session} = await ref.ready
+        if (local.pendingNames.has(sessionId)) {
+          const result = await session.rename(meeting.title.trim())
+          if (!result.ok) throw Error()
+          local.pendingNames.delete(sessionId)
+        }
+        if (signal.aborted) return
+        const release = await ctx.sidebarRight.retain(sessionId, AbortSignal.any([signal, AbortSignal.timeout(10000)]))
+        try {
+          if (signal.aborted) return
+          if (!ctx.sidebarRight.openTabIn(sessionId, kind, {destination:'sidebar'})) throw Error()
+          ctx.uiWorkspace.openSession(sessionId)
+        } finally { release() }
+      })
+    }
     function createStore(ctx, local = false) {
       let snapshot = { meetings: [], busy: true, error: false }
       let timer, pending, closed = false
@@ -17,7 +41,7 @@ window.__ModuleLoader__.load({
         if (!result.ok) throw new Error(result.error?.message || '')
         return result.value
       }
-      let watching = false
+      let watching = 0
       async function run(action = 'status', id) {
         if (closed || (pending && snapshot.busy)) return
         clearTimeout(timer)
@@ -46,12 +70,15 @@ window.__ModuleLoader__.load({
         run()
         return () => { closed = true; clearTimeout(timer); pending?.abort(); listeners.clear() }
       })
-      return { run, call, watch(value) { watching = value; if (value) run() },
+      return { run, call, watch(value) { watching += value ? 1 : -1; if (value) run() },
         getSnapshot: () => snapshot, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) } }
     }
     function inProgress(m) { return !['ended', 'interrupted'].includes(m.state) }
 
     const zh = {
+      chatFailed:'会议仍可在此管理。对话未能打开，请刷新并重试，不要重复启动采集。', autoChat:'开始后将用会议名称创建独立对话。转写不会自动发给 Agent。',
+      missingMeeting:'此对话没有可用的会议记录。记录可能已移除或服务已重启。', meetingChat:'打开会议对话',
+      privateNote:'转写仅在本机内存中，不会自动发送给 Agent。关闭此页不停止会议。',
       sampleProgress:'样本读取进度', level:'实时音量', activeSession:'音频会话活跃', sourceHelp:'先打开会议客户端，再刷新应用列表。优先选音频会话活跃的应用。应用选项包含其子进程，不区分同一应用内的会议或通知。',
       brand: 'Friday', title: '会议中心', entry: 'Friday · 会议中心', back: '返回对话', open: '进入工作台',
       privacy: '仅回放合成文本，不录音、不连接真实会议。', live: '演练中', lines: '发言', links: '线索',
@@ -75,6 +102,9 @@ window.__ModuleLoader__.load({
       syncError: '请求未确认，请刷新并核对会议状态。', retry: '重试', disconnected: '同步中断，采集可能仍在继续，请刷新核对。',
     }
     const en = {
+      chatFailed:'Manage this meeting here. Refresh and retry opening the chat without restarting capture.', autoChat:'A separate chat will use the meeting title. No transcript is sent to the agent automatically.',
+      missingMeeting:'No meeting available for this chat. The record may have been removed or the service restarted.', meetingChat:'Open meeting chat',
+      privateNote:'Transcripts stay in local memory and are not sent to the agent automatically. Closing this tab does not stop the meeting.',
       sampleProgress:'Sample input progress', level:'Live volume', activeSession:'Active audio session', sourceHelp:'Open the meeting client and refresh. Prefer an active audio session. Child processes and in-app notifications may be included.',
       recording: 'Live', simulation: 'Demo',
       reviewHint:'Questions and related remarks in the last 200 lines. Keyword overlap does not imply resolution.',
@@ -390,7 +420,7 @@ window.__ModuleLoader__.load({
         pages > 1 && h('div', { className: 'friday-row' }, button(t('older'), () => turn(current - 1), current === 1), `${current} / ${pages}`,
           button(t('newer'), () => turn(current + 1), current === pages), button(t('latest'), () => turn(null), page == null)))
     }
-    function LocalCenter({ ctx, local, t, switchMode }) {
+    function LocalCenter({ ctx, local, t, switchMode, pinned }) {
       const { meetings, busy: syncing, error } = React.useSyncExternalStore(local.subscribe, local.getSnapshot)
       const [selected, select] = useState(null)
       const [creating, create] = useState(false)
@@ -399,14 +429,16 @@ window.__ModuleLoader__.load({
       const [confirm, ask] = useState(false)
       const [revision, refresh] = useState(0)
       const request = useRef(null)
-      const meeting = meetings.find(m => m.id === selected)
+      const meeting = pinned ? meetings.find(m => m.sessionId === pinned.sessionId && m.id === pinned.id) : meetings.find(m => m.id === selected)
+      const navigation = useRef(null)
+      const [opening, setOpening] = useState(false)
       const active = meetings.filter(inProgress)
       const full = active.length >= 3
       useEffect(() => {
         local.watch(true)
-        return () => { local.watch(false); request.current?.abort() }
+        return () => { local.watch(false); request.current?.abort(); navigation.current?.abort() }
       }, [local])
-      function open(id) { select(id); create(false); ask(false); show('') }
+      function open(id) { navigation.current?.abort(); navigation.current=null; setOpening(false); select(id); create(false); ask(false); show('') }
       async function act(args) {
         if (request.current) return
         const req = request.current = new AbortController()
@@ -415,7 +447,10 @@ window.__ModuleLoader__.load({
           const result = await local.call(args, AbortSignal.any([req.signal, AbortSignal.timeout(20000)]))
           if (req.signal.aborted) return
           if (args.action === 'delete') open(null)
-          if (args.action === 'start' || args.action === 'rehearse') open(result.id)
+          if (args.action === 'start' || args.action === 'rehearse') {
+            open(result.id)
+            void navigate({id:result.id,title:args.title})
+          }
           refresh(n => n + 1)
         } catch (err) {
           if (!req.signal.aborted) show(err.name === 'Error' && err.message || t('syncError'))
@@ -428,6 +463,14 @@ window.__ModuleLoader__.load({
         return h('small', null, new Date(m.startedAt).toLocaleString(), ' · ', m.rehearsal ? t('sample') : m.source,
           m.mic ? ` + ${t('mic')}` : '', ' · ', clock(Math.max(0, (m.endedAt ?? Date.now()) - m.startedAt)))
       }
+      async function navigate(target) {
+        if (navigation.current) return
+        const req = navigation.current = new AbortController()
+        setOpening(true); show('')
+        try { await openMeeting(ctx, local, target, req.signal) }
+        catch { if (!req.signal.aborted) show(t('chatFailed')) }
+        finally { if (!req.signal.aborted) { navigation.current=null; setOpening(false); local.run() } }
+      }
       function control(action, label = action, className = '') {
         return button(t(label), () => act({ action, id: meeting.id }), busy || (error && action === 'resume'), className)
       }
@@ -435,29 +478,33 @@ window.__ModuleLoader__.load({
         h('header', null, h(Icon, { size: 19, active: true }), h('strong', { className: 'friday-grow' }, t('brand')),
           (syncing || busy) && h('progress', { style: { width: 42 }, 'aria-label': t('loading') }),
           button(t('status'), () => { local.run(); refresh(n => n + 1) }, busy || syncing),
-          button(`← ${t(meeting || creating ? 'title' : 'back')}`, () => meeting || creating ? open(null) : ctx.layout.selectPanel(null), busy)),
+          pinned ? button(t('title'), () => ctx.layout.selectPanel('friday')) :
+            button(`← ${t(meeting || creating ? 'title' : 'back')}`, () => meeting || creating ? open(null) : ctx.layout.selectPanel(null), busy)),
         h(Alert, { message: error && t('disconnected') }), h(Alert, { message }),
         meeting ? h(React.Fragment, null,
           h('nav', null, h('h1', { className: 'friday-grow' }, meeting.title), h(State, { meeting, t }),
+            !pinned && button(t(opening ? 'loading' : 'meetingChat'), () => navigate(meeting), opening || busy || error, 'friday-primary'),
             meeting.state === 'streaming' && control('pause'), meeting.state === 'paused' && control('resume', 'resume', 'friday-primary'),
-            inProgress(meeting) ? meeting.state !== 'stopping' && control('stop', 'stopLocal', 'friday-danger') : !confirm && button(t('remove'), () => ask(true), busy)),
+            inProgress(meeting) ? meeting.state !== 'stopping' && control('stop', 'stopLocal', 'friday-danger') : !pinned && !confirm && button(t('remove'), () => ask(true), busy)),
           confirm && h('div', { className: 'friday-row' }, t('irreversible'), button(t('cancel'), () => ask(false), busy), control('delete', 'confirm', 'friday-danger')),
           h('div', { className: 'friday-row' }, metadata(meeting)),
           meeting.rehearsal && Number.isFinite(meeting.progress) && h('label',{className:'friday-row'},t('sampleProgress'),h('progress',{max:1,value:meeting.progress}),`${Math.floor(meeting.progress*100)}%`),
           inProgress(meeting) && !error && h(Levels, { meeting, t }),
           h(Alert, { message: meeting.notice }),
-          h(Transcript, { key: meeting.id, meeting, local, t, act, busy: busy || error, revision })) : h(React.Fragment, null,
+          h(Transcript, { key: meeting.id, meeting, local, t, act, busy: busy || error, revision })) : pinned ?
+          h('p', {role:'status'}, t(syncing ? 'loading' : 'missingMeeting')) : h(React.Fragment, null,
           h('nav', null, h('h1', { className: 'friday-grow' }, t('local')),
             !creating && button(t('demo'), switchMode, busy),
             !creating && button(`＋ ${t('create')}`, () => { create(true); show('') }, full || busy || syncing || error, 'friday-primary')),
           full && h('small', null, t('limit')),
+          creating && h('small', null, t('autoChat')),
           creating && h(NewMeeting, { local, t, act, busy, disabled: full || error, taken: active.some(m => !m.rehearsal && m.mic), cancel: () => open(null) }),
           !creating && !meetings.length && !syncing && !error && h('p', null, t('noMeetings')),
           h('div', { className: 'friday-cards' }, meetings.map(m => h('button', { key: m.id, type: 'button', disabled: busy, className: 'friday-card', onClick: () => open(m.id) },
             h('span', { className: 'friday-row' }, h(State, { meeting: m, t }), h('small', null, `${t('lines')} ${m.count}`)),
             h('strong', null, m.title), metadata(m), m.notice && h('small', { className: 'friday-danger' }, m.notice),
             h('span', { className: 'friday-open' }, t('open'), h('span', { 'aria-hidden': true }, '→')))))),
-        h('p', null, h('small', null, t('memory'), meeting && inProgress(meeting) && !meeting.rehearsal ? ` ${t('newHint')}` : '')))
+        h('p', null, h('small', null, t(pinned ? 'privateNote' : 'memory'), !pinned && meeting && inProgress(meeting) && !meeting.rehearsal ? ` ${t('newHint')}` : '')))
     }
     function BackgroundNotice({ local, t, back }) {
       const { meetings, error } = React.useSyncExternalStore(local.subscribe, local.getSnapshot)
@@ -487,12 +534,21 @@ window.__ModuleLoader__.load({
             h('span', { className: 'friday-open' }, t('open'), h('span', { 'aria-hidden': true }, '→')))))))
     }
     return {
-      inject: ['slots', 'locale', 'layout', 'connection'],
+      inject: ['slots', 'locale', 'layout', 'connection', 'sessions', 'uiWorkspace', 'sidebarRight', 'sidebarRightTabs'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(ns, { zh, en }))
         const t = ctx.locale.bind(ns)
         const store = createStore(ctx)
         const local = createStore(ctx, true)
+        local.pendingNames = new Set()
+        const tabId = '@realjerryking/friday/meeting'
+        ctx.effect(() => ctx.sidebarRightTabs.register({id:tabId, kind, title:()=>t('brand')}))
+        ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({name:'sidebar.right.pane.tab',key:tabId}, function MeetingTab({sessionId}) {
+          const {meetings} = React.useSyncExternalStore(local.subscribe,local.getSnapshot)
+          const id = sessionId && meetings.find(m=>m.sessionId===sessionId)?.id
+          return h('div',{className:'friday-panel'},h('style',null,css),h('div',{className:'friday-inner'},
+            h(LocalCenter,{key:sessionId,ctx,local,t,pinned:{sessionId,id}})))
+        }))
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist', id: 'friday', order: 40, label: () => t('brand'),
         }, Icon))

@@ -32,6 +32,22 @@ function fixture(){
 
 const speech=(text:string,speaker='应用音频',atMs=0)=>({kind:'upsert',row:{text,speaker,atMs}});
 
+test('session links are exclusive, idempotent and independent of worker lifetime',async()=>{
+  const {act,status,workers}=fixture();
+  const create=async()=>(await act('rehearse',{title:'同名演练',mic:false})).id!;
+  const [a,b]=await Promise.all([create(),create()]);
+  const bind=(id:string,sessionId:unknown)=>act('bind',{id,sessionId});
+  for(const invalid of ['',null,'a b','x'.repeat(257)])await assert.rejects(bind(a,invalid),PanelError);
+  await bind(a,'session-a');await bind(a,'session-a');
+  await assert.rejects(bind(b,'session-a'),PanelError);
+  await assert.rejects(bind(a,'session-b'),PanelError);
+  workers[1].exit();await bind(b,'session-b');
+  assert.deepEqual((await status()).map(m=>[m.id,m.sessionId]),[[b,'session-b'],[a,'session-a']]);
+  await act('delete',{id:b});await assert.rejects(bind(b,'session-b'),PanelError);
+  assert.equal((await status())[0].sessionId,'session-a');
+  assert.deepEqual(workers[0].commands,[]);
+});
+
 test('question links point to the correct row, and never cross a pause',async()=>{
   const {sources,start,workers,act}=fixture();
   const id=await start((await sources())[0].id);

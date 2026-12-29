@@ -236,6 +236,15 @@ function companion(deps) {
     }
     const m = typeof id === "string" ? entries.get(id) : void 0;
     if (!m) reject("会议不存在。");
+    if (action === "bind") {
+      exact("id", "sessionId");
+      const session = args.sessionId;
+      if (typeof session !== "string" || !session || session.length > 256 || /[\s\x00-\x1f\x7f]/.test(session)) reject();
+      if (m.sessionId && m.sessionId !== session || [...entries.values()].some((other) => other !== m && other.sessionId === session))
+        reject("会议或对话已绑定，请刷新后重试。");
+      m.sessionId = session;
+      return { id: m.id };
+    }
     if (action === "review") {
       exact("id");
       const from = Math.max(0, m.rows.length - 200);

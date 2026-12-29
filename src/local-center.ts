@@ -6,7 +6,7 @@ import type {preflight} from '../scripts/preflight.ts';
 
 type Source=Awaited<ReturnType<typeof listSources>>[number];
 type Row={id:string;text:string;speaker:string;atMs:number};
-type Entry={id:string;title:string;mic:boolean;source:string;rehearsal:boolean;startedAt:number;endedAt?:number;
+type Entry={id:string;sessionId?:string;title:string;mic:boolean;source:string;rehearsal:boolean;startedAt:number;endedAt?:number;
   state:'connecting'|'streaming'|'paused'|'stopping'|'ended'|'interrupted';notice?:string;
   progress?:number;rows:Row[];marks:Set<string>;epochs:number[];target?:Source;worker?:ReturnType<typeof launch>;levels:{remote:number;mic:number}};
 export class PanelError extends Error {}
@@ -106,6 +106,17 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
     }
     const m=typeof id==='string'?entries.get(id):undefined;
     if(!m)reject('会议不存在。');
+    // A UI association only: never grant an agent permission to read the transcript.
+    // Keep it through worker exit, so even a short rehearsal can finish before navigation.
+    if(action==='bind'){
+      exact('id','sessionId');
+      const session=args.sessionId;
+      if(typeof session!=='string'||!session||session.length>256||/[\s\x00-\x1f\x7f]/.test(session))reject();
+      if((m.sessionId && m.sessionId!==session)||[...entries.values()].some(other=>other!==m&&other.sessionId===session))
+        reject('会议或对话已绑定，请刷新后重试。');
+      m.sessionId=session;
+      return {id:m.id};
+    }
     if(action==='review'){
       exact('id');
       const from=Math.max(0,m.rows.length-200);

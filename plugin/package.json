@@ -1,7 +1,7 @@
 {
   "name": "@realjerryking/friday",
   "description": "Friday local meeting companion and synthetic rehearsals",
-  "version": "0.3.0-alpha.1",
+  "version": "0.3.5-alpha.1",
   "private": true,
   "type": "module",
   "engines": {"dsh": "^0.4.0-rc.1"},
@@ -14,6 +14,6 @@
   "files": ["index.js", "engine.js", "local.js", "client.js", "cordis.patch.yml", "locale/*.json", "docs", "icon.svg"],
   "dsh": {
     "bundle": {"patch": "./cordis.patch.yml"},
-    "client": {"platform": "web", "immediately": true, "inject": ["@deepseek-ai/dsh-client-ui-conversation"]}
+    "client": {"platform": "web", "immediately": true, "inject": ["@deepseek-ai/dsh-client-ui-conversation", "@deepseek-ai/dsh-client-ui-sidebar-right"]}
   }
 }
