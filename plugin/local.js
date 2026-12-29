@@ -310,7 +310,7 @@ function intervention(plan) {
     }
     const hiring = /(招聘|招人|录用|面试).{0,16}(看重|主要看|更看|优先看|重视).{0,8}(项目|作品)/;
     const screening = /(初筛|筛简历|简历筛选).{0,12}(看重|优先|先看|主要看|考虑).{0,8}(院校|学校|学历)/;
-    const assertive = (t) => !/[?？]|是否|并非|不|没|假如|吗|比如|不是|分别/.test(t);
+    const assertive = (t) => !/[?？“”「」『』"‘’]|听说|据说|据传|传闻|转述|引用|有人说|是否|并非|不|没|假如|吗|比如|不是|分别/.test(t);
     const pool = [...recent].reverse();
     if (returning) for (const { row: r } of [...anchors.values()].reverse()) {
       if (r.atMs <= row.atMs && !pool.includes(r)) pool.push(r);
