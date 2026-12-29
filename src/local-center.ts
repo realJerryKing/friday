@@ -308,6 +308,15 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
       if(!other||other===m||!other.saved||!other.endedAt||!other.marks.size)reject();
       m.historyId=other.id;m.shared=new Set(other.marks);return {};
     }
+    if(action==='followUp'){
+      exact('id','historyId','version','markVersion');
+      const prev=typeof args.historyId==='string'?entries.get(args.historyId):undefined;
+      if(!prev||prev===m||!prev.saved||!prev.endedAt||prev.endedAt>m.startedAt||prev.saveError||
+        args.version!==(prev.actionVersion??'')||args.markVersion!==(prev.markVersion??0))reject();
+      const tasks=(prev.actions??[]).filter(a=>a.kind==='task'&&!a.done).map(({rowId,text,owner,due})=>({rowId,text,owner,due}));
+      const questions=prev.rows.filter(r=>prev.marks.has(r.id)&&/[?？]|如何|能否|为什么|怎么办/u.test(r.text));
+      return {tasks,total:questions.length,questions:questions.slice(-8).map(r=>({rowId:r.id,text:r.text.length>300?r.text.slice(0,300)+'…':r.text}))};
+    }
     if(action==='compareMarked'){
       exact('id','historyId','term','version');
       const other=typeof args.historyId==='string'?entries.get(args.historyId):undefined;

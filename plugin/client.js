@@ -465,6 +465,26 @@
   }
 
   // src/facilitate.ts
+  function candidates(rows, confirmed) {
+    const used = new Set(confirmed.map((x) => x.rowId));
+    const result = [];
+    for (const r of rows.slice(-200).reverse()) {
+      const text = r.text.trim();
+      if (used.has(r.id) || text.length > 300 || /[?？“”「」"\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]|是否|能否|要不|如果|假如|建议|可能|尚未|不再|取消|撤回|不负责|暂缓|改口|还没|没有|吗|但|不过|\b(?:if|not|never|maybe|but|cancelled)\b/i.test(text)) continue;
+      const decision = /^(?:我们|大家|本次会议|会议)?(?:一致|最终|正式|已经|已)?(?:决定|确定采用|通过了|同意采用)|^we (?:decided|agreed) to /i.test(text);
+      if (!decision && !/^(?:我来|我会|我负责|我们负责|我承诺|待办[：:]|下一步由|由.{1,16}负责)|^(?:i will|i'll|action item:) /i.test(text)) continue;
+      result.push({ rowId: r.id, text, kind: decision ? "decision" : "task" });
+      if (result.length === 8) break;
+    }
+    return result;
+  }
+  function nextCue(minutes2, groups, history) {
+    if (minutes2 !== null && minutes2 <= 2) return "wrap";
+    if (history) return "follow";
+    const known = groups.filter((g) => g.alias);
+    if (known.length >= 2 && Math.max(...known.map((g) => g.count)) >= 3 * Math.min(...known.map((g) => g.count))) return "invite";
+    return "focus";
+  }
   function participation(rows, labels) {
     const groups = /* @__PURE__ */ new Map();
     for (const row of rows) {
@@ -1255,7 +1275,74 @@
           )
         );
       }
-      function Plan({ rows, t, jump, meeting, local }) {
+      function FollowUp({ meeting, meetings, local, groups, minutes: minutes2, goal, cn }) {
+        const [id, choose] = useState(""), [preview, set] = useState(null);
+        const req = useRef(null);
+        const tr = (zh2, en2) => cn ? zh2 : en2;
+        const options = meetings.filter((m) => m.id !== meeting.id && m.saved && !m.saveError && m.endedAt && m.endedAt <= meeting.startedAt && (m.openTasks || m.markCount));
+        const source = options.find((m) => m.id === id);
+        const version = source?.actionVersion ?? "", markVersion = source?.markVersion ?? 0;
+        function clear() {
+          req.current?.abort();
+          choose("");
+          set(null);
+        }
+        useEffect(() => () => req.current?.abort(), [id, version, markVersion, !!source]);
+        async function load() {
+          req.current?.abort();
+          const ctl = req.current = new AbortController();
+          set({ pending: true });
+          try {
+            const value = await local.call({ action: "followUp", id: meeting.id, historyId: id, version, markVersion }, AbortSignal.any([ctl.signal, AbortSignal.timeout(8e3)]));
+            if (!ctl.signal.aborted) set({ id, version, markVersion, value });
+          } catch {
+            if (!ctl.signal.aborted) set({ error: true });
+          }
+        }
+        const old = source && preview?.id === id && preview.version === version && preview.markVersion === markVersion ? preview.value : null;
+        const cue = nextCue(minutes2, groups, old ? old.tasks.length + old.total : 0);
+        const prompts = {
+          wrap: tr("时间紧，先确认结论和下一步，其他问题留到会后。", "Wrap up with decisions and next steps."),
+          follow: tr("先核实上次的进度：哪些已有结果，哪些仍需讨论？", "Check prior progress: what still needs discussion?"),
+          invite: tr("已标注片段数相差较大。要不要邀请其他人补充？条数不代表发言时长。", "Label counts vary. Invite another perspective? Counts are not speaking time."),
+          focus: tr("围绕目标，哪一点还需要一个具体例子？", "What needs a concrete example to advance the goal?")
+        };
+        return h(
+          "article",
+          null,
+          h("strong", null, tr("本地主持建议", "Local prompt")),
+          h("p", null, goal && `${goal} · `, prompts[cue]),
+          options.length > 0 && h(
+            "details",
+            { onToggle: (e) => {
+              if (!e.currentTarget.open) clear();
+            } },
+            h("summary", null, tr("回顾上次待办与星标问题", "Review earlier tasks and starred questions")),
+            h("small", null, tr("仅在此预览，不复制或分享。星标问题不代表尚未解决。", "Preview only. Starred questions may already be resolved.")),
+            h(
+              "select",
+              { value: id, style: { maxWidth: "100%" }, "aria-label": tr("历史会议", "Archive"), onChange: (e) => {
+                clear();
+                choose(e.target.value);
+              } },
+              h("option", { value: "" }, tr("选择一场", "Choose meeting")),
+              options.map((m) => h("option", { key: m.id, value: m.id }, `${m.title} · ${new Date(m.startedAt).toLocaleString()}`))
+            ),
+            button(tr("读取并预览", "Preview"), load, !source),
+            button(tr("清除", "Clear"), clear),
+            preview?.error && h(Alert, { message: tr("请重新选择。", "Select again.") }),
+            old && h(
+              React.Fragment,
+              null,
+              h("strong", null, `${tr("未完成", "Open")} · ${old.tasks.length}`),
+              old.tasks.map((a, i) => h("p", { key: i }, `#${a.rowId} · `, [a.text, a.owner, a.due].filter(Boolean).join(" · "))),
+              h("strong", null, `${tr("星标问题", "Starred questions")} · ${old.questions.length}/${old.total}`),
+              old.questions.map((q) => h("p", { key: q.rowId }, `★ #${q.rowId} · ${q.text}`))
+            )
+          )
+        );
+      }
+      function Plan({ rows, t, jump, meeting, local, meetings, groups, busy }) {
         const cn = t("title") === "会议中心", [goal, setGoal] = useState(""), [topics, set] = useState([]), [failed, fail] = useState(false), [pending, wait] = useState(false);
         const [open, show] = useState(false);
         const [version, stamp] = useState(0), [message, notify] = useState("");
@@ -1323,6 +1410,7 @@
           ),
           failed && h(Alert, { message: cn ? "日程需为 CSV、JSON 或文本，最多 40 项、64 KiB。" : "Use CSV, JSON or text, ≤40 entries and 64 KiB." }),
           !!topics.length && h("strong", null, `${topics.filter((x) => x.done).length}/${topics.length} · ${cn ? "预计剩余" : "Remaining"} ${left} min`),
+          open && meeting && !busy && h(FollowUp, { meeting, meetings, local, groups, minutes: topics.some((x) => x.budget) ? left : null, goal, cn }),
           open && topics.map((x, i) => h(Topic, { key: i, x, i, rows, update, jump, cn, goal, share: shares[i], remove: () => set(topics.filter((_, j) => i !== j)) }))
         );
       }
@@ -1413,10 +1501,11 @@
           )
         );
       }
-      function Actions({ meeting, local, rowFor, jump, cn, act, busy }) {
+      function Actions({ meeting, local, rowFor, jump, cn, act, busy, rows }) {
         const [open, toggle] = useState(false), [data, set] = useState(null), [draft, edit] = useState(null);
         const [pendingOnly, filter] = useState(false), [remove, ask] = useState(null);
         const { id, actionVersion: version = "" } = meeting;
+        const proposals = React.useMemo(() => open && data?.items ? candidates(rows, data.items) : [], [open, data, rows]);
         const tr = (zh2, en2) => cn ? zh2 : en2;
         useEffect(() => {
           set(null);
@@ -1453,6 +1542,22 @@
                 edit({ key: null, kind: "task", rowId: "", text: "", owner: "", due: "", done: false });
               }, busy || !!draft),
               button(pendingOnly ? tr("显示全部", "Show all") : tr("只看未完成", "Open only"), () => filter(!pendingOnly))
+            ),
+            !draft && !pendingOnly && h(
+              "details",
+              null,
+              h("summary", null, `${tr("本地候选 · 最近 200 条", "Local suggestions · last 200")} (${proposals.length})`),
+              h("small", null, tr("按措辞筛选，需核对后文。不会自动记录或填入负责人和期限。", "Wording only. Check later context. No automatic saving, owners or dates.")),
+              proposals.map((p) => h(
+                "article",
+                { key: p.rowId },
+                button("#" + p.rowId, () => jump(p.rowId)),
+                p.text,
+                button(tr("核对为", "Review as ") + (p.kind === "task" ? task : decision), () => {
+                  ask(null);
+                  edit({ ...p, key: null, owner: "", due: "", done: false });
+                }, busy)
+              ))
             ),
             draft && h(
               "article",
@@ -1697,8 +1802,8 @@
         return h(
           "section",
           { style: { marginTop: 14 } },
-          h(Plan, { rows, t, jump, meeting, local }),
-          h(Actions, { meeting, local, rowFor, jump, cn, act, busy }),
+          h(Plan, { rows, t, jump, meeting, local, meetings, groups, busy }),
+          h(Actions, { meeting, local, rowFor, jump, cn, act, busy, rows }),
           !busy && h(Compare, { meeting, meetings, local, rows, jump, cn }),
           h(
             "details",

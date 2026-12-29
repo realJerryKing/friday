@@ -1,5 +1,26 @@
 import {parseAgenda} from '../vendor/live-meeting/agenda.mjs';
 type Row={id:string;text:string;atMs:number};
+export function candidates(rows:readonly Row[],confirmed:readonly {rowId:string}[]){
+  const used=new Set(confirmed.map(x=>x.rowId));
+  const result:{rowId:string;text:string;kind:'decision'|'task'}[]=[];
+  for(const r of rows.slice(-200).reverse()){
+    const text=r.text.trim();
+    if(used.has(r.id)||text.length>300||/[?？“”「」"\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]|是否|能否|要不|如果|假如|建议|可能|尚未|不再|取消|撤回|不负责|暂缓|改口|还没|没有|吗|但|不过|\b(?:if|not|never|maybe|but|cancelled)\b/i.test(text))continue;
+    const decision=/^(?:我们|大家|本次会议|会议)?(?:一致|最终|正式|已经|已)?(?:决定|确定采用|通过了|同意采用)|^we (?:decided|agreed) to /i.test(text);
+    if(!decision&&!/^(?:我来|我会|我负责|我们负责|我承诺|待办[：:]|下一步由|由.{1,16}负责)|^(?:i will|i'll|action item:) /i.test(text))continue;
+    result.push({rowId:r.id,text,kind:decision?'decision':'task'});
+    if(result.length===8)break;
+  }
+  return result;
+}
+
+export function nextCue(minutes:number|null,groups:readonly {alias:string;count:number}[],history:number){
+  if(minutes!==null&&minutes<=2)return 'wrap';
+  if(history)return 'follow';
+  const known=groups.filter(g=>g.alias);
+  if(known.length>=2&&Math.max(...known.map(g=>g.count))>=3*Math.min(...known.map(g=>g.count)))return 'invite';
+  return 'focus';
+}
 export function participation(rows:readonly Row[],labels:ReadonlyMap<string,string>){
   const groups=new Map<string,{count:number;last:Row}>();
   for(const row of rows){

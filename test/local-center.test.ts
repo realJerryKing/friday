@@ -152,6 +152,27 @@ test('restart preserves only opted-in rows, marks, binding and usage, never acce
   g.dispose();assert.equal(disk.size,0);
 });
 
+test('follow-up reads only selected saved open tasks and starred questions; stale snapshots fail',async t=>{
+  const f=fixture({load:()=>[],save(){},remove(){}});t.after(f.dispose);
+  const {id}=await f.act('rehearse',{title:'之前',mic:false});
+  for(const text of ['如何测试？','不要展示','未标记问题？'])f.workers[0].event(speech(text));
+  f.workers[0].exit();
+  const current=await f.act('rehearse',{title:'现在',mic:false});
+  const read=(version:string)=>f.act('followUp',{id:current.id,historyId:id,version,markVersion:2});
+  for(const rowId of ['1','2'])await f.act('bookmark',{id,rowId});
+  let version='';
+  for(const done of [true,false]){
+    await f.act('editAction',{id,key:null,version,item:{kind:'task',text:done?'已完成':'待核对',rowId:'2',done,due:'',owner:''}});
+    version=(await f.act('readActions',{id})).version;
+  }
+  await assert.rejects(read(version));await f.act('persist',{id,enabled:true});
+  await assert.rejects(read(''));
+  assert.deepEqual(await read(version),{tasks:[{rowId:'2',text:'待核对',due:'',owner:''}],questions:[{rowId:'1',text:'如何测试？'}],total:1});
+  assert.ok((await f.status()).every(m=>!m.granted&&!m.sharedCount&&!m.reads));
+  await f.act('bookmark',{id,rowId:'1'});await assert.rejects(read(version));
+  await f.act('persist',{id,enabled:false});await assert.rejects(read(version));
+});
+
 test('local comparison sees only current archive stars and never grants agent access',async t=>{
   const f=fixture({load:()=>[],save(){},remove(){}});t.after(f.dispose);
   const {id}=await f.act('rehearse',{title:'历史',mic:false});

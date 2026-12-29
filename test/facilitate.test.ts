@@ -1,6 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {allocation,evidenceHits,planTopics,coverage,participation} from '../src/facilitate.ts';
+import {allocation,evidenceHits,planTopics,coverage,participation,candidates,nextCue} from '../src/facilitate.ts';
+test('action candidates are bounded literal proposals, not inferred assignments',()=>{
+  const rows=['我负责邀请嘉宾','会议决定采用甲方案','我来整理，但还没确定','我来吗？','我会取消预约','I will not send it','我们决定延期','待办：整理提纲'].map((text,i)=>({id:String(i+1),atMs:i,text}));
+  assert.deepEqual(candidates(rows,[{rowId:'7'}]),[
+    {rowId:'8',kind:'task',text:'待办：整理提纲'}, {rowId:'2',kind:'decision',text:'会议决定采用甲方案'}, {rowId:'1',kind:'task',text:'我负责邀请嘉宾'}]);
+  const many=Array.from({length:200},(_,i)=>({id:String(i+10),text:'我来回顾',atMs:i}));
+  assert.equal(candidates(many,[]).length,8);
+  assert.deepEqual(candidates([...rows,...many],many.map(r=>({rowId:r.id}))),[]);
+});
+test('wrap-up outranks explicit history and invitation ignores unknown segments',()=>{
+  const groups=[{alias:'甲',count:3},{alias:'乙',count:1},{alias:'',count:20}];
+  assert.equal(nextCue(2,groups,1),'wrap');assert.equal(nextCue(4,groups,1),'follow');
+  assert.equal(nextCue(null,groups,0),'invite');assert.equal(nextCue(null,groups.slice(1),0),'focus');
+});
 test('panel labels separate unknown turns and keep latest timestamp without mutating rows',()=>{
   const rows=[900,100,300].map((atMs,i)=>Object.freeze({atMs,id:String(i+1),text:'测试'}));
   const labels=new Map([['1','甲'],['2','甲'],['9','乙']]);
