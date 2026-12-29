@@ -1,5 +1,43 @@
 import {parseAgenda} from '../vendor/live-meeting/agenda.mjs';
 type Row={id:string;text:string;atMs:number};
+// Evidence of a response, never an inference that the original asker agrees.
+function responseTrail(term?:string){
+  type Phase='asked'|'reply'|'supported'|'disputed'|'acknowledged';
+  let q:Row|undefined,topic='',seen=0,phase:Phase='asked',ids:string[]=[];
+  function reset(){q=undefined;ids=[];}
+  function view(now:number){
+    if(q&&now-seen>=120000)reset();
+    return q?{phase,ids:[...ids],expires:seen+120000}:undefined;
+  }
+  function push(row:Row,now:number){
+    view(now);
+    const s=row.text.trim();
+    if(/更正|撤回|收回|纠正|说错|改口|作废|刚才.{0,10}有误|换个话题|下一题|下一个议题/.test(s))return reset();
+    if(q&&(row.atMs-q.atMs>=120000||Number(row.id)-Number(q.id)>8))reset();
+    if(s.length>300||q&&row.atMs<q.atMs)return;
+    const role=reasoningRole(s);
+    if(role==='question'){
+      reset();
+      const key=term||concepts.find(g=>g.some(k=>contains(norm(s),k)))?.[0];
+      if(!key||!coverage([row],key).count)return;
+      q=row;topic=key;seen=now;phase='asked';ids=[row.id];return;
+    }
+    if(!q)return;
+    if(/^(?:谢谢[，, ]*)?(?:这个问题已经解决了|这个问题解决了|这回答了我的问题|我的问题已经得到解答)[。！!]*$/.test(s)){
+      if((phase==='reply'||phase==='supported')&&Number(row.id)===Number(ids.at(-1))+1){phase='acknowledged';ids.push(row.id);}
+      return;
+    }
+    if(!coverage([row],topic).count||/不是不同意|并非不同意|没有分歧|没有异议|不反对|假如|据说|“|「/.test(s))return;
+    if(/不同意|我反对|我有异议|存在分歧|\bdisagree\b/i.test(s)){
+      if(phase!=='disputed'){phase='disputed';ids.push(row.id);}
+    }else if((phase==='asked'||phase==='reply')&&role==='basis'){
+      phase='supported';ids.push(row.id);
+    }else if(phase==='asked'&&role==='position'){
+      phase='reply';ids.push(row.id);
+    }
+  }
+  return {push,view};
+}
 // Single private prompt, keyed by source lines. No transcript in the output.
 export function intervention(plan?:{goal:string;topics:{title:string;keyword?:string;done?:boolean;budget:number}[]}){
   type Cue={kind:'stages'|'premise'|'repeat'|'criteria'|'partnership'|'practice';ids:string[];expires:number};
@@ -61,7 +99,11 @@ export function intervention(plan?:{goal:string;topics:{title:string;keyword?:st
       /^(如果|假如|对于|针对|当|在).{2,36}[，, ]/.test(s)?`p${topic}`:'';
     if(key){anchors.delete(key);anchors.set(key,{row:candidate,seen:now});}
   }
-  return {push,current,clear};
+  const trail=responseTrail(term);
+  return {push(row:Row,now:number){
+    if(!plan?.topics.length||term)trail.push(row,now);
+    push(row,now);
+  },current,clear,response:trail.view};
 }
 export function reasoningRole(text:string){
   const s=text.normalize('NFKC').trim();

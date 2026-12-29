@@ -145,7 +145,8 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
         const b=active(entry);
         const {rows,marks,epochs,target,worker,levels,shared,plan,brief,actions,...info}=entry;
         const prompt=entry.state==='streaming'?prompts.get(entry)?.current(Date.now()):undefined;
-        return {...info,...(prompt?{prompt:structuredClone(prompt)}:{}),openTasks:actions?.filter(a=>a.kind==='task'&&!a.done).length??0,briefState:b?.card?b.card.feedback??'ready':b?.packet?'read':b?'waiting':entry.granted&&outdated.has(entry)?'outdated':'',
+        const response=entry.state==='streaming'?prompts.get(entry)?.response(Date.now()):undefined;
+        return {...info,...(response?{response}:{}),...(prompt?{prompt:structuredClone(prompt)}:{}),openTasks:actions?.filter(a=>a.kind==='task'&&!a.done).length??0,briefState:b?.card?b.card.feedback??'ready':b?.packet?'read':b?'waiting':entry.granted&&outdated.has(entry)?'outdated':'',
           levels:{...levels},markCount:marks.size,sharedCount:shared?.size??0,count:rows.length,afterPause:epochs.at(-1)??0};
       }).reverse()};
     }

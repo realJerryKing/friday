@@ -151,6 +151,29 @@ test('return to a discussion: only explicit, current, uncorrected evidence is re
   }
 });
 
+test('response trail scores synthetic turns without claiming resolution or exposing text',async t=>{
+  const f=fixture();t.after(f.dispose);
+  await f.act('rehearse',{title:'合成',mic:false});
+  const emit=f.workers[0].event;
+  emit({kind:'state',state:'streaming'});
+  const steps=[
+    ['读研值得吗？','asked','1'],['这回答了我的问题','asked','1'],['我建议先找工作','asked','1'],
+    ['我建议考研','reply','1,4'],['我支持读研，因为可以做研究','supported','1,4,5'],
+    ['谢谢，这回答了我的问题','acknowledged','1,4,5,6'],['我不同意读研','disputed','1,4,5,6,7'],
+    ['这个问题解决了','disputed','1,4,5,6,7'],['更正一下，刚才说错了','',''],
+    ['如何选择读研方向？','asked','10'],['我建议读研','reply','10,11'],['投影开了','reply','10,11'],
+    ['这个问题解决了','reply','10,11'],['如何找工作？','asked','14'],['我认为读研更好','asked','14'],
+    ['换个话题','',''],['读研需要什么？','asked','17']
+  ];
+  for(const [text,phase,ids] of steps){
+    emit(speech(text));const m=(await f.status())[0];
+    assert.equal(m.response?.phase??'',phase,text);assert.equal(m.response?.ids.join(',')??'',ids,text);
+    assert.equal(m.reads,0);assert(!JSON.stringify(m).includes(text));
+  }
+  emit({kind:'state',state:'paused'});emit({kind:'state',state:'streaming'});
+  emit(speech('我建议读研'));assert.equal((await f.status())[0].response,undefined);
+});
+
 test('new evidence invalidates pending, in-flight and visible cards without granting another read',async t=>{
   const f=fixture({load:()=>[],save(){},remove(){}});t.after(f.dispose);
   const {id}=await f.act('rehearse',{title:'合成',mic:false});

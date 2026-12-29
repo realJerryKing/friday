@@ -710,9 +710,15 @@ window.__ModuleLoader__.load({
       }
       const citations = (meeting.citations ?? []).filter(rowFor)
       const prompt=meeting.prompt
+      const response=meeting.response
+      const phases=cn?{asked:'已提问',reply:'有相关观点',supported:'有理由或例子',disputed:'有异议线索',acknowledged:'有人明确表示已获解答'}:
+        {asked:'Question raised',reply:'Related position',supported:'Reason or example',disputed:'Possible disagreement',acknowledged:'An answer was acknowledged'}
       const hints=cn?{criteria:'如果两份项目经历相当，学校不同会怎样影响初筛？能说说判断依据吗？',partnership:'学校和企业能否一起设计一个项目，让初筛时就能看出学生的工程能力？',practice:'如果学生只有一个学期准备，最值得练哪项能力？怎样在简历上展示出来？',stages:'初筛和录用可能是不同环节。能举个例子，什么样的项目能让候选人通过简历初筛？',premise:'如果把前提换成一样的条件，两种建议还会不同吗？',repeat:'这个问题又出现了。刚才的回应里，哪一点还需要一个具体例子？'}:
         {criteria:'With comparable projects, how would school background affect screening, and why?',partnership:'Could employers and schools design a project that demonstrates engineering skills at screening?',practice:'With one term to prepare, what skill should a student practise and show on a CV?',stages:'Screening and hiring may differ. What project would help an applicant pass the first screen?',premise:'Would these recommendations differ under the same assumptions?',repeat:'This question came up again. What still needs an example?'}
       return h('section', { style: { marginTop: 14 } },
+        !blocked&&response&&response.expires>Date.now()&&response.ids.every(rowFor)&&h('div',{className:'friday-row'},
+          h('small',null,cn?'最近问题 · 仅词面线索，不代表共识':'Latest question · wording only, not consensus'),
+          h('strong',null,phases[response.phase]),response.ids.map(id=>h('button',{key:id,onClick:()=>jump(id)},`#${id} ${clock(rowFor(id).atMs)}`))),
         !blocked&&prompt&&prompt.expires>Date.now()&&prompt.ids.every(rowFor)&&h('article',null,
           h('small',null,cn?'本地追问建议 · 请核对上下文':'Local suggestion · check context'),
           h('strong',null,hints[prompt.kind]),h('div',{className:'friday-row'},prompt.ids.map(id=>h('button',{key:id,onClick:()=>jump(id)},`#${id} ${clock(rowFor(id).atMs)}`)),

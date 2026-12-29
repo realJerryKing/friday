@@ -201,6 +201,58 @@ function evidence(rows, marks, epochs, args) {
 }
 
 // src/facilitate.ts
+function responseTrail(term) {
+  let q, topic = "", seen = 0, phase = "asked", ids = [];
+  function reset() {
+    q = void 0;
+    ids = [];
+  }
+  function view(now) {
+    if (q && now - seen >= 12e4) reset();
+    return q ? { phase, ids: [...ids], expires: seen + 12e4 } : void 0;
+  }
+  function push(row, now) {
+    view(now);
+    const s = row.text.trim();
+    if (/更正|撤回|收回|纠正|说错|改口|作废|刚才.{0,10}有误|换个话题|下一题|下一个议题/.test(s)) return reset();
+    if (q && (row.atMs - q.atMs >= 12e4 || Number(row.id) - Number(q.id) > 8)) reset();
+    if (s.length > 300 || q && row.atMs < q.atMs) return;
+    const role = reasoningRole(s);
+    if (role === "question") {
+      reset();
+      const key = term || concepts.find((g) => g.some((k) => contains(norm(s), k)))?.[0];
+      if (!key || !coverage([row], key).count) return;
+      q = row;
+      topic = key;
+      seen = now;
+      phase = "asked";
+      ids = [row.id];
+      return;
+    }
+    if (!q) return;
+    if (/^(?:谢谢[，, ]*)?(?:这个问题已经解决了|这个问题解决了|这回答了我的问题|我的问题已经得到解答)[。！!]*$/.test(s)) {
+      if ((phase === "reply" || phase === "supported") && Number(row.id) === Number(ids.at(-1)) + 1) {
+        phase = "acknowledged";
+        ids.push(row.id);
+      }
+      return;
+    }
+    if (!coverage([row], topic).count || /不是不同意|并非不同意|没有分歧|没有异议|不反对|假如|据说|“|「/.test(s)) return;
+    if (/不同意|我反对|我有异议|存在分歧|\bdisagree\b/i.test(s)) {
+      if (phase !== "disputed") {
+        phase = "disputed";
+        ids.push(row.id);
+      }
+    } else if ((phase === "asked" || phase === "reply") && role === "basis") {
+      phase = "supported";
+      ids.push(row.id);
+    } else if (phase === "asked" && role === "position") {
+      phase = "reply";
+      ids.push(row.id);
+    }
+  }
+  return { push, view };
+}
 function intervention(plan) {
   const focus = plan?.topics.find((t) => !t.done && t.title.trim());
   const term = focus?.keyword?.trim() || focus?.title.trim();
@@ -266,7 +318,11 @@ function intervention(plan) {
       anchors.set(key, { row: candidate, seen: now });
     }
   }
-  return { push, current, clear };
+  const trail = responseTrail(term);
+  return { push(row, now) {
+    if (!plan?.topics.length || term) trail.push(row, now);
+    push(row, now);
+  }, current, clear, response: trail.view };
 }
 function reasoningRole(text) {
   const s = text.normalize("NFKC").trim();
@@ -565,8 +621,10 @@ function companion(deps) {
         const b = active(entry);
         const { rows, marks, epochs, target, worker, levels, shared, plan, brief, actions, ...info } = entry;
         const prompt = entry.state === "streaming" ? prompts.get(entry)?.current(Date.now()) : void 0;
+        const response = entry.state === "streaming" ? prompts.get(entry)?.response(Date.now()) : void 0;
         return {
           ...info,
+          ...response ? { response } : {},
           ...prompt ? { prompt: structuredClone(prompt) } : {},
           openTasks: actions?.filter((a) => a.kind === "task" && !a.done).length ?? 0,
           briefState: b?.card ? b.card.feedback ?? "ready" : b?.packet ? "read" : b ? "waiting" : entry.granted && outdated.has(entry) ? "outdated" : "",
