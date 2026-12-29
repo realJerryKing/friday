@@ -765,20 +765,26 @@ function companion(deps) {
           const row = { id: String(m2.rows.length + 1), text, speaker, atMs };
           reasoning(m2).push(row);
           m2.rows.push(row);
+          const now = Date.now();
+          const coach = m2.state === "streaming" ? prompts.get(m2) ?? intervention(m2.plan, m2.startedAt) : void 0;
+          if (coach) {
+            prompts.set(m2, coach);
+            coach.push(row, now);
+          }
           const b = active(m2);
           if (b && m2.plan) {
             const topic = m2.plan.topics[b.topic];
-            const changed = /更正|说错|撤回|收回|改口|纠正|已经回答|下一个议题|下一题|换个话题|刚才.{0,10}有误|\b(?:retract|correction|next topic)\b/i.test(text);
-            const relevant = coverage([row], topic.keyword?.trim() || topic.title).count > 0;
-            if (changed || relevant && reasoningRole(text) !== "question") {
+            const term = topic.keyword?.trim() || topic.title;
+            const changed = /更正|说错|撤回|收回|改口|纠正|作废|不算数|已经回答|这回答了我的问题|我的问题已经得到解答|这个问题(?:已经)?解决了|下一个议题|下一题|换个话题|刚才.{0,10}有误|\b(?:retract|correction|next topic)\b/i.test(text);
+            const relevant = coverage([row], term).count > 0;
+            const response = coach?.response(now);
+            const implicit = response?.inferred && response.ids.at(-1) === row.id && coverage([m2.rows[Number(response.ids[0]) - 1]], term).count > 0;
+            const prompt = coach?.current(now);
+            const superseded = prompt?.ids.at(-1) === row.id && (b.card ? b.card.quotes.some((q) => prompt.ids.includes(q.id)) : prompt.ids.some((id2) => Number(id2) <= b.through && coverage([m2.rows[Number(id2) - 1]], term).count > 0));
+            if (changed || implicit || superseded || relevant && reasoningRole(text) !== "question") {
               m2.brief = void 0;
               outdated.add(m2);
             }
-          }
-          if (m2.state === "streaming") {
-            const coach = prompts.get(m2) ?? intervention(m2.plan, m2.startedAt);
-            prompts.set(m2, coach);
-            coach.push(row, Date.now());
           }
           schedule(m2);
         } else if (e.kind === "recovery" && typeof e.notice === "string") m2.notice = e.notice;
@@ -1078,6 +1084,15 @@ function companion(deps) {
         seen.add(id);
         return { id, text };
       });
+      const coach = prompts.get(m), prompt = coach?.current(Date.now());
+      if (prompt?.ids.some((id) => seen.has(id))) {
+        if (Number(prompt.ids.at(-1)) > b.through) {
+          m.brief = void 0;
+          outdated.add(m);
+          reject("已有更新的追问依据，请重新核对。");
+        }
+        coach?.clear();
+      }
       b.card = { finding, question: question2, quotes: checked };
       b.packet = void 0;
       return { items: [], scope: "submitted", through: b.through, newLines: m.rows.length - b.through };

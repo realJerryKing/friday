@@ -217,17 +217,24 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
           const row={id:String(m.rows.length+1),text,speaker,atMs};
           reasoning(m).push(row);
           m.rows.push(row);
+          const now=Date.now();
+          const coach=m.state==='streaming'?prompts.get(m)??intervention(m.plan,m.startedAt):undefined;
+          if(coach){prompts.set(m,coach);coach.push(row,now);}
           const b=active(m);
           if(b&&m.plan){
             const topic=m.plan.topics[b.topic];
-            const changed=/更正|说错|撤回|收回|改口|纠正|已经回答|下一个议题|下一题|换个话题|刚才.{0,10}有误|\b(?:retract|correction|next topic)\b/i.test(text);
-            const relevant=coverage([row],topic.keyword?.trim()||topic.title).count>0;
-            if(changed||(relevant&&reasoningRole(text)!=='question')){
+            const term=topic.keyword?.trim()||topic.title;
+            const changed=/更正|说错|撤回|收回|改口|纠正|作废|不算数|已经回答|这回答了我的问题|我的问题已经得到解答|这个问题(?:已经)?解决了|下一个议题|下一题|换个话题|刚才.{0,10}有误|\b(?:retract|correction|next topic)\b/i.test(text);
+            const relevant=coverage([row],term).count>0;
+            const response=coach?.response(now);
+            const implicit=response?.inferred&&response.ids.at(-1)===row.id&&coverage([m.rows[Number(response.ids[0])-1]],term).count>0;
+            const prompt=coach?.current(now);
+            const superseded=prompt?.ids.at(-1)===row.id&&(b.card
+              ?b.card.quotes.some(q=>prompt.ids.includes(q.id))
+              :prompt.ids.some(id=>Number(id)<=b.through&&coverage([m.rows[Number(id)-1]],term).count>0));
+            if(changed||implicit||superseded||(relevant&&reasoningRole(text)!=='question')){
               m.brief=undefined;outdated.add(m);
             }
-          }
-          if(m.state==='streaming'){
-            const coach=prompts.get(m)??intervention(m.plan,m.startedAt);prompts.set(m,coach);coach.push(row,Date.now());
           }
           schedule(m);
         }else if(e.kind==='recovery'&&typeof e.notice==='string')m.notice=e.notice;
@@ -423,6 +430,11 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
         if(!row||seen.has(id)||!clean(text,120)||text.trim().length<Math.min(4,row.text.trim().length)||!row.text.includes(text))reject('请逐字引用本次 strategy 返回的不同发言。');
         seen.add(id);return {id,text};
       });
+      const coach=prompts.get(m),prompt=coach?.current(Date.now());
+      if(prompt?.ids.some(id=>seen.has(id))){
+        if(Number(prompt.ids.at(-1))>b.through){m.brief=undefined;outdated.add(m);reject('已有更新的追问依据，请重新核对。');}
+        coach?.clear();
+      }
       b.card={finding,question,quotes:checked};b.packet=undefined;
       return {items:[],scope:'submitted',through:b.through,newLines:m.rows.length-b.through};
     }

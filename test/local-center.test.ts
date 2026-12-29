@@ -257,6 +257,46 @@ test('new evidence invalidates pending, in-flight and visible cards without gran
   assert.equal((await state()).reads,2);assert.throws(()=>ask('strategy'));
 });
 
+test('one active follow-up per evidence set, including delayed returns and implicit answers',async t=>{
+  for(const mode of ['pending','inflight','visible','dismissed','correction','answered','different','before-repeat','after-repeat']){
+    const f=fixture({load:()=>[],save(){},remove(){}});t.after(f.dispose);
+    const {id}=await f.act('rehearse',{title:'合成',mic:false});
+    const binding={id,sessionId:'test'},emit=f.workers[0].event;
+    const ask=(action:string,params={})=>f.query('test',{action,...params},new AbortController().signal);
+    const state=async()=>(await f.status())[0];
+    emit({kind:'state',state:'streaming'});
+    await f.act('bind',binding);await f.act('persist',{id,enabled:true});
+    await f.act('savePlan',{id,plan:{goal:'明确方向',topics:[{title:'读研',budget:10}],version:1}});
+    await f.act('permission',{...binding,enabled:true});
+    emit(speech('读研值得吗？','应用音频',100));
+    if(mode!=='pending'&&mode!=='inflight'&&!mode.endsWith('-repeat'))emit(speech('值不值得读硕士？','应用音频',200));
+    await f.act('authorizeTopic',{...binding,version:1,topic:0});
+    const change=()=>emit(speech(mode==='correction'?'刚才的判断作废':mode==='answered'?'这回答了我的问题':'我建议先算算时间成本','应用音频',300));
+    if(mode==='pending'){
+      change();assert.equal((await state()).briefState,'outdated');assert.throws(()=>ask('strategy'));assert.equal((await state()).reads,0);continue;
+    }
+    const {ticket}=ask('strategy');
+    const submit=()=>ask('suggest',{ticket,finding:'两次问法相近',question:'能否举例？',quotes:[{id:'1',text:'读研值得吗'}]});
+    if(mode==='inflight'){
+      change();assert.throws(submit);assert.equal((await state()).briefState,'outdated');continue;
+    }
+    if(mode.endsWith('-repeat')){
+      if(mode==='before-repeat')submit();
+      emit(speech('值不值得读硕士？','应用音频',200));
+      assert.equal((await state()).briefState,'outdated');assert.throws(submit);
+      assert.deepEqual((await state()).prompt?.ids,['1','2']);assert.equal((await state()).reads,1);continue;
+    }
+    assert.deepEqual((await state()).prompt?.ids,['1','2']);
+    submit();assert.equal((await state()).prompt,undefined);
+    if(mode==='dismissed')await f.act('strategyFeedback',{...binding,ticket,feedback:'clear'});
+    else if(mode==='different'){
+      emit(speech('投影仪正常','应用音频',300));assert.equal((await state()).briefState,'ready');continue;
+    }else{change();assert.equal((await state()).briefState,'outdated',mode);}
+    assert.equal((await f.act('strategyView',binding)).view,null);
+    assert.equal((await state()).prompt,undefined);assert.equal((await state()).reads,1);
+  }
+});
+
 test('prepared reasoning survives window rollover after consent and excludes pre-pause lines',async t=>{
   const f=fixture({load:()=>[],save(){},remove(){}});t.after(f.dispose);
   const {id}=await f.act('rehearse',{title:'合成',mic:false});
