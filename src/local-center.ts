@@ -8,7 +8,7 @@ type Source=Awaited<ReturnType<typeof listSources>>[number];
 type Row={id:string;text:string;speaker:string;atMs:number};
 type Entry={id:string;title:string;mic:boolean;source:string;rehearsal:boolean;startedAt:number;endedAt?:number;
   state:'connecting'|'streaming'|'paused'|'stopping'|'ended'|'interrupted';notice?:string;
-  rows:Row[];marks:Set<string>;epochs:number[];target?:Source;worker?:ReturnType<typeof launch>;levels:{remote:number;mic:number}};
+  progress?:number;rows:Row[];marks:Set<string>;epochs:number[];target?:Source;worker?:ReturnType<typeof launch>;levels:{remote:number;mic:number}};
 export class PanelError extends Error {}
 function reject(message='请求无效，请刷新后重试。'):never {throw new PanelError(message);}
 const overlap=(a:Source,b:Source)=>a.pid===b.pid || a.ancestors.includes(b.pid) || b.ancestors.includes(a.pid);
@@ -83,6 +83,8 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
           if(e.state!=='streaming')m.levels={remote:0,mic:0};
         }else if(e.kind==='level'&&m.state==='streaming'&&(e.channel==='remote'||(e.channel==='mic'&&mic))&&typeof e.value==='number'&&Number.isFinite(e.value)){
           m.levels[e.channel]=Math.min(1,Math.max(0,e.value));
+        }else if(rehearsal&&e.kind==='progress'&&typeof e.value==='number'&&e.value<=1&&e.value>=(m.progress??0)){
+          m.progress=e.value;
         }else if(e.kind==='upsert'&&e.row){
           const {text,speaker,atMs}=e.row as Row;
           if(typeof text!=='string'||!text.trim()||!Number.isSafeInteger(atMs)||atMs<0||!(speaker==='应用音频'||(mic&&speaker==='本机麦克风')))return;

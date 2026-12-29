@@ -24,6 +24,7 @@ static class Sources
     [DllImport("kernel32.dll")] static extern bool GetProcessTimes(SafeWaitHandle handle, out long start, out long exit, out long kernel, out long user);
     [DllImport("kernel32.dll")] static extern int WaitForSingleObject(SafeWaitHandle handle, int milliseconds);
     [DllImport("kernel32.dll")] static extern void GetSystemTimeAsFileTime(out long time);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] static extern bool QueryFullProcessImageName(SafeWaitHandle handle, int flags, StringBuilder path, ref int size);
 
     static Dictionary<int,Entry> Snapshot()
     {
@@ -80,6 +81,32 @@ static class Sources
                 session.GetState(out state);
                 if (state == 1 || (state == 0 && !sessions.ContainsKey(pid))) sessions[pid] = state == 1;
             }
+        }
+        // Meeting apps may create their render session only after joining.
+        // Offer their top-level process, never the entire desktop.
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            "Feishu.exe", "Lark.exe", "Zoom.exe", "wemeetapp.exe", "TencentMeeting.exe", "VooVMeeting.exe"
+        };
+        var missing = new List<int>();
+        foreach (var item in tree.Values)
+            if (names.Contains(item.name) && item.parent > 0 && !tree.ContainsKey(item.parent)) missing.Add(item.parent);
+        foreach (var key in missing)
+        {
+            using (var handle = OpenProcess(0x1000, false, key))
+            {
+                int size=32768;
+                var path = new StringBuilder(size);
+                if (handle.IsInvalid || !QueryFullProcessImageName(handle,0,path,ref size)) continue;
+                string name = System.IO.Path.GetFileName(path.ToString());
+                if (names.Contains(name) && Created(key)>0) tree[key] = new Entry {pid=key,name=name};
+            }
+        }
+        foreach (var item in tree.Values)
+        {
+            Entry parent;
+            if (!names.Contains(item.name) || sessions.ContainsKey(item.pid)) continue;
+            if (tree.TryGetValue(item.parent, out parent) && names.Contains(parent.name)) continue;
+            sessions[item.pid] = false;
         }
         foreach (var pair in sessions)
         {

@@ -159,6 +159,8 @@ function companion(deps) {
           if (e.state !== "streaming") m2.levels = { remote: 0, mic: 0 };
         } else if (e.kind === "level" && m2.state === "streaming" && (e.channel === "remote" || e.channel === "mic" && mic) && typeof e.value === "number" && Number.isFinite(e.value)) {
           m2.levels[e.channel] = Math.min(1, Math.max(0, e.value));
+        } else if (rehearsal && e.kind === "progress" && typeof e.value === "number" && e.value <= 1 && e.value >= (m2.progress ?? 0)) {
+          m2.progress = e.value;
         } else if (e.kind === "upsert" && e.row) {
           const { text, speaker, atMs } = e.row;
           if (typeof text !== "string" || !text.trim() || !Number.isSafeInteger(atMs) || atMs < 0 || !(speaker === "应用音频" || mic && speaker === "本机麦克风")) return;

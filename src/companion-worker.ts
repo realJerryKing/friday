@@ -21,12 +21,16 @@ export function levelMeter(channel:Channel,emit:(event:Event)=>void,now=()=>perf
 }
 
 // A fresh epoch starts at zero, just like the native helper after resume.
-async function* sample(mic:boolean,signal:AbortSignal,stop:()=>void) {
-  const pcm=await readFile(new URL('../.local/test-zh.pcm',import.meta.url));
+async function* sample(mic:boolean,signal:AbortSignal,stop:()=>void,progress:(value:number)=>void,cursor:{offset:number}) {
+  const pcm=await readFile(new URL('../.local/trial-zh.pcm',import.meta.url)).catch(error=>{
+    if(error.code!=='ENOENT')throw error;
+    return readFile(new URL('../.local/test-zh.pcm',import.meta.url));
+  });
   if (!pcm.length || pcm.length%2 || pcm.length>=30*32000) throw Error('Invalid sample');
   const origin=performance.now();
-  for (let i=0;i<pcm.length;i+=640) {
-    const atMs=i/32;
+  const start=cursor.offset;
+  for (let i=start;i<pcm.length;i+=640) {
+    const atMs=(i-start)/32;
     await delay(Math.max(0,origin+atMs-performance.now()));
     if (signal.aborted) return;
     const chunk=Buffer.alloc(640);
@@ -34,6 +38,8 @@ async function* sample(mic:boolean,signal:AbortSignal,stop:()=>void) {
     const frame={atMs,pcm:chunk.toString('base64')};
     yield JSON.stringify({channel:'remote',...frame});
     if (mic && !signal.aborted) yield JSON.stringify({channel:'mic',...frame});
+    cursor.offset=i+640;
+    if(i%3200===0 || cursor.offset>=pcm.length) progress(Math.min(1,cursor.offset/pcm.length));
   }
   if (!signal.aborted) stop();
 }
@@ -63,13 +69,14 @@ function worker() {
       const command=(msg:Event)=>{
         if (msg?.type==='pause' || msg?.type==='resume' || msg?.type==='stop') control?.('/'+msg.type);
       };
+      const cursor={offset:0};
       await audioMeeting({mic,emit,now:()=>performance.now(),
         controls:receive=>{
           control=receive;
           process.on('message',command);
           return ()=>{process.off('message',command);control=undefined;};
         },
-        capture:signal=>native ? nativeFrames(native,signal) : sample(mic,signal,stop),
+        capture:signal=>native ? nativeFrames(native,signal) : sample(mic,signal,stop,value=>emit({kind:'progress',value}),cursor),
         connect:async (channel,text,fail,signal)=>{
           const stream=await openLocal(text,fail,signal);
           const meter=levelMeter(channel,emit);

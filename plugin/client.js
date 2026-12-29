@@ -52,6 +52,7 @@ window.__ModuleLoader__.load({
     function inProgress(m) { return !['ended', 'interrupted'].includes(m.state) }
 
     const zh = {
+      sampleProgress:'样本读取进度', level:'实时音量', activeSession:'音频会话活跃', sourceHelp:'先打开会议客户端，再刷新应用列表。优先选音频会话活跃的应用。应用选项包含其子进程，不区分同一应用内的会议或通知。',
       brand: 'Friday', title: '会议中心', entry: 'Friday · 会议中心', back: '返回对话', open: '进入工作台',
       privacy: '仅回放合成文本，不录音、不连接真实会议。', live: '演练中', lines: '发言', links: '线索',
       idle: '未开始', running: '演练中', paused: '已暂停', ended: '已结束',
@@ -74,6 +75,7 @@ window.__ModuleLoader__.load({
       syncError: '请求未确认，请刷新并核对会议状态。', retry: '重试', disconnected: '同步中断，采集可能仍在继续，请刷新核对。',
     }
     const en = {
+      sampleProgress:'Sample input progress', level:'Live volume', activeSession:'Active audio session', sourceHelp:'Open the meeting client and refresh. Prefer an active audio session. Child processes and in-app notifications may be included.',
       recording: 'Live', simulation: 'Demo',
       reviewHint:'Questions and related remarks in the last 200 lines. Keyword overlap does not imply resolution.',
       brand: 'Friday', title: 'Meeting center', entry: 'Friday · Meeting center', back: 'Back to chat', open: 'Open workspace',
@@ -267,7 +269,11 @@ window.__ModuleLoader__.load({
         info && h(React.Fragment, null,
           info.hints.map((hint, i) => h('small', { key: i }, hint)),
           h('label', null, t('source'), h('select', { value: sourceId, disabled: busy || !info.ready, onChange: e => { choose(e.target.value); authorize(false) } },
-            h('option', { value: '' }, t('choose')), info.sources.map(s => h('option', { key: s.id, value: s.id }, s.name, s.active ? '' : ` · ${t('quiet')}`)))),
+            h('option', { value: '' }, t('choose')), info.sources.map(s => {
+              const app = ({'feishu.exe':'飞书','lark.exe':'Lark','zoom.exe':'Zoom','wemeetapp.exe':'腾讯会议','tencentmeeting.exe':'腾讯会议','voovmeeting.exe':'VooV Meeting'})[s.name.toLowerCase()]
+              return h('option', { key: s.id, value: s.id }, app ? `${app} (${s.name})` : s.name, ' · ', t(s.active ? 'activeSession' : 'quiet'))
+            }))),
+          h('small',null,t('sourceHelp')),
           info.ready && !info.sources.length && h('small', null, t('noSource')),
           check(t('include'), mic, value => { include(value); authorize(false) }, busy || taken), taken && h('small', null, t('taken')),
           check(t('consent') + (mic ? t('plusMic') : ''), consent, authorize, busy || !sourceId || !info.ready),
@@ -284,9 +290,9 @@ window.__ModuleLoader__.load({
       function channel(key, label) {
         const value = meeting.state === 'streaming' ? Math.round(100 * Math.min(1, Math.max(0, meeting.levels[key]))) : 0
         return h('small', { className: 'friday-row' }, label, h('span', { className: 'friday-level', role: 'meter', 'aria-label': label,
-          'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': value }, h('span', { style: { width: `${value}%` } })), `${value}%`)
+          'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': value }, h('span', { style: { width: `${value}%` } })))
       }
-      return h('div', { className: 'friday-row' }, channel('remote', t('source')), meeting.mic && channel('mic', t('mic')))
+      return h('div', { className: 'friday-row' }, t('level'), channel('remote', meeting.rehearsal?t('sample'):t('source')), meeting.mic && channel('mic', meeting.rehearsal?t('sampleMic'):t('mic')))
     }
     function Transcript({ meeting, local, t, act, busy, revision }) {
       const { id, count } = meeting
@@ -437,6 +443,7 @@ window.__ModuleLoader__.load({
             inProgress(meeting) ? meeting.state !== 'stopping' && control('stop', 'stopLocal', 'friday-danger') : !confirm && button(t('remove'), () => ask(true), busy)),
           confirm && h('div', { className: 'friday-row' }, t('irreversible'), button(t('cancel'), () => ask(false), busy), control('delete', 'confirm', 'friday-danger')),
           h('div', { className: 'friday-row' }, metadata(meeting)),
+          meeting.rehearsal && Number.isFinite(meeting.progress) && h('label',{className:'friday-row'},t('sampleProgress'),h('progress',{max:1,value:meeting.progress}),`${Math.floor(meeting.progress*100)}%`),
           inProgress(meeting) && !error && h(Levels, { meeting, t }),
           h(Alert, { message: meeting.notice }),
           h(Transcript, { key: meeting.id, meeting, local, t, act, busy: busy || error, revision })) : h(React.Fragment, null,
