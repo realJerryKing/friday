@@ -1,6 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {discussionClues,reasoningWindow} from '../src/facilitate.ts';
+import {discussionClues,reasoningWindow,intervention} from '../src/facilitate.ts';
+test('intervention replays: different premises, repeated questions, negation and prior explanations',()=>{
+  for(const [lines,kind] of [
+    [['如果想科研，我建议读研','如果想工作，我不建议读研'],'premise'],
+    [['考研如何选方向？','再问一次，考研如何选方向？'],'repeat'],
+    [['招聘主要看项目','初筛不看学校'],undefined],
+    [['招聘主要看项目','这是两个阶段','初筛优先看学校'],undefined],
+    [['招聘主要看项目','初筛优先看学校','举个例子，我们先审简历'],undefined],
+  ] as const){
+    const coach=intervention();lines.forEach((text,i)=>coach.push({id:String(i+1),text,atMs:i},i));
+    assert.equal(coach.current(10)?.kind,kind);
+  }
+});
 test('local index expires old evidence and prioritizes diverse roles within eight lines',()=>{
   const w=reasoningWindow();
   const texts=['更正读研旧数据',...Array(190).fill('其他'),'读研如何报名？','我支持读研','我反对读研','因为读研机会多','更正读研数据',...Array(5).fill('近期')];

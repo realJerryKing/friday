@@ -201,6 +201,45 @@ function evidence(rows, marks, epochs, args) {
 }
 
 // src/facilitate.ts
+function intervention() {
+  let recent = [], cue, last = -Infinity;
+  function clear() {
+    recent = [];
+    cue = void 0;
+  }
+  function current(now) {
+    if (cue && now >= cue.expires) clear();
+    return cue;
+  }
+  function push(row, now) {
+    current(now);
+    const s = row.text.trim();
+    if (/更正|撤回|说错|收回|纠正|已经回答|解释一下|换个话题|下一题|分别是|两个阶段|不同阶段|我明白了|这个问题解决了|并不矛盾|区别在于|我补充|因为/.test(s)) return clear();
+    if (cue) {
+      if (!/^(嗯+|好|好的|继续|谢谢)[。！!]*$/.test(s)) clear();
+      return;
+    }
+    if (now - last < 6e4 || s.length > 300) return;
+    recent = recent.filter((r) => row.atMs >= r.atMs && row.atMs - r.atMs <= 12e4).slice(-7);
+    function offer(kind, prior) {
+      cue = { kind, ids: [prior.id, row.id], expires: now + 45e3 };
+      last = now;
+      recent = [];
+    }
+    const hiring = /(招聘|招人|录用|面试).{0,16}(看重|主要看|更看|优先看|重视).{0,8}(项目|作品)/;
+    const screening = /(初筛|筛简历|简历筛选).{0,12}(看重|优先|先看|主要看|考虑).{0,8}(院校|学校|学历)/;
+    const assertive = (t) => !/[?？]|是否|并非|不|没|假如|吗|比如|不是|分别/.test(t);
+    for (const prior of [...recent].reverse()) {
+      if (assertive(s) && assertive(prior.text) && (hiring.test(prior.text) && screening.test(s) || screening.test(prior.text) && hiring.test(s))) return offer("stages", prior);
+      const term = concepts.find((g) => g.some((k) => contains(norm(s), k)) && g.some((k) => contains(norm(prior.text), k)))?.[0];
+      if (!term) continue;
+      const hit = discussionClues([prior, row], term, 0).find((c) => c.kind !== "branch");
+      if (hit && hit.kind !== "branch") return offer(hit.kind, prior);
+    }
+    recent.push(row);
+  }
+  return { push, current, clear };
+}
 function reasoningRole(text) {
   const s = text.normalize("NFKC").trim();
   if (/\?|是否|为什么|能否|如何|吗$/.test(s)) return "question";
@@ -238,6 +277,44 @@ function reasoningWindow() {
 var concepts = [["读研", "研究生", "考研", "读硕士"], ["就业", "求职", "找工作", "招聘"], ["项目经验", "实践机会", "工程实践", "项目经历"], ["人工智能", "大模型", "ai"], ["芯片验证", "硬件验证", "芯片测试"], ["本科生", "大学生", "本科阶段"]];
 var norm = (s) => s.normalize("NFKC").toLowerCase();
 var contains = (s, k) => k === "ai" ? /(?:^|[^a-z0-9])ai(?![a-z0-9])/.test(s) : s.includes(k);
+function discussionClues(rows, term, afterPause) {
+  const key = norm(term.trim());
+  const clues = [];
+  if (!key || !Number.isSafeInteger(afterPause) || afterPause < 0) return clues;
+  const terms = [key, ...concepts.filter((g) => g.some((k) => contains(key, k))).flat()];
+  const questions = /* @__PURE__ */ new Map();
+  const positions = /* @__PURE__ */ new Map();
+  let pair, repeat, branch;
+  for (const row of rows.slice(-80)) {
+    if (!(Number(row.id) > afterPause)) continue;
+    const s = norm(row.text.trim());
+    if (!terms.some((k) => contains(s, k))) {
+      if (/^(?:另外|顺便|题外话|另一个话题|建议另开一场|下次可以讨论)[, :、]?.{4}/u.test(s)) branch = row;
+      continue;
+    }
+    if (/[?]|如何|能否|为什么|怎么办|怎么做|吗$/.test(s)) {
+      const q = s.replace(/^(?:我再问一下|再问一次|请问|那么|所以)[, ]?/, "").replace(/[\p{P}\s]/gu, "");
+      if (q.length < 4) continue;
+      const prior = questions.get(q);
+      if (prior) repeat = [prior, row];
+      questions.set(q, row);
+      continue;
+    }
+    const match = /^(?:如果|假如|对于|针对|当|在)([^,。;]{2,36})[, ]\s*(?:我|我们)?(不建议|反对|不支持|支持|建议|赞成)(.{2,})$/u.exec(s);
+    if (!match) continue;
+    const [, condition, verb, subject] = match;
+    const stance = /^(?:不|反对)/.test(verb) ? -1 : 1;
+    const target = subject.replace(/[。!\s]+$/u, "");
+    if (!terms.some((k) => contains(target, k)) || /[;,。]|但是|不过/.test(target)) continue;
+    const other = positions.get(-stance);
+    if (other && other.condition !== condition && other.target === target) pair = [other.row, row];
+    positions.set(stance, { condition, row, target });
+  }
+  if (pair) clues.push({ kind: "premise", refs: pair });
+  if (repeat) clues.push({ kind: "repeat", refs: repeat });
+  if (branch) clues.push({ kind: "branch", refs: [branch] });
+  return clues;
+}
 function coverage(rows, term) {
   const key = norm(term.trim());
   const groups = concepts.filter((group) => group.some((k) => contains(key, k)));
@@ -381,6 +458,7 @@ function companion(deps) {
   }
   const pending = /* @__PURE__ */ new Map();
   const windows = /* @__PURE__ */ new WeakMap();
+  const prompts = /* @__PURE__ */ new WeakMap();
   function reasoning(m) {
     let index = windows.get(m);
     if (!index) {
@@ -455,8 +533,10 @@ function companion(deps) {
       return { archiveError, meetings: Array.from(entries.values(), (entry) => {
         const b = active(entry);
         const { rows, marks, epochs, target, worker, levels, shared, plan, brief, actions, ...info } = entry;
+        const prompt = entry.state === "streaming" ? prompts.get(entry)?.current(Date.now()) : void 0;
         return {
           ...info,
+          ...prompt ? { prompt: structuredClone(prompt) } : {},
           openTasks: actions?.filter((a) => a.kind === "task" && !a.done).length ?? 0,
           briefState: b?.card ? b.card.feedback ?? "ready" : b?.packet ? "read" : b ? "waiting" : "",
           levels: { ...levels },
@@ -492,6 +572,7 @@ function companion(deps) {
         if (closed || m2.endedAt !== void 0) return;
         if (e.kind === "state" && m2.state !== "stopping" && (e.state === "connecting" || e.state === "streaming" || e.state === "paused")) {
           m2.state = e.state;
+          if (e.state !== "streaming") prompts.delete(m2);
           if (e.state === "paused" && m2.epochs.at(-1) !== m2.rows.length) m2.epochs.push(m2.rows.length);
           if (e.state !== "streaming") m2.levels = { remote: 0, mic: 0 };
           if (e.state === "paused") {
@@ -517,6 +598,11 @@ function companion(deps) {
           const row = { id: String(m2.rows.length + 1), text, speaker, atMs };
           reasoning(m2).push(row);
           m2.rows.push(row);
+          if (m2.state === "streaming") {
+            const coach = prompts.get(m2) ?? intervention();
+            prompts.set(m2, coach);
+            coach.push(row, Date.now());
+          }
           schedule(m2);
         } else if (e.kind === "recovery" && typeof e.notice === "string") m2.notice = e.notice;
         else if (e.kind === "end") {
@@ -589,6 +675,13 @@ function companion(deps) {
     }
     const m = typeof id === "string" ? entries.get(id) : void 0;
     if (!m) reject("会议不存在。");
+    if (action === "dismissPrompt") {
+      exact("id", "through");
+      const coach = prompts.get(m);
+      if (!coach || m.state !== "streaming" || typeof args.through !== "string" || coach.current(Date.now())?.ids[1] !== args.through) reject();
+      coach.clear();
+      return {};
+    }
     if (action === "bind") {
       exact("id", "sessionId");
       const session = args.sessionId;

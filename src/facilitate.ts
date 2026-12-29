@@ -1,5 +1,42 @@
 import {parseAgenda} from '../vendor/live-meeting/agenda.mjs';
 type Row={id:string;text:string;atMs:number};
+// Single private prompt, keyed by source lines. No transcript in the output.
+export function intervention(){
+  type Cue={kind:'stages'|'premise'|'repeat';ids:string[];expires:number};
+  let recent:Row[]=[],cue:Cue|undefined,last=-Infinity;
+  function clear(){recent=[];cue=undefined;}
+  function current(now:number){
+    if(cue&&now>=cue.expires)clear();
+    return cue;
+  }
+  function push(row:Row,now:number){
+    current(now);
+    const s=row.text.trim();
+    if(/更正|撤回|说错|收回|纠正|已经回答|解释一下|换个话题|下一题|分别是|两个阶段|不同阶段|我明白了|这个问题解决了|并不矛盾|区别在于|我补充|因为/.test(s))return clear();
+    if(cue){
+      // A possible answer is sufficient to withdraw, never to mark resolved.
+      if(!/^(嗯+|好|好的|继续|谢谢)[。！!]*$/.test(s))clear();
+      return;
+    }
+    if(now-last<60000||s.length>300)return;
+    recent=recent.filter(r=>row.atMs>=r.atMs&&row.atMs-r.atMs<=120000).slice(-7);
+    function offer(kind:Cue['kind'],prior:Row){
+      cue={kind,ids:[prior.id,row.id],expires:now+45000};last=now;recent=[];
+    }
+    const hiring=/(招聘|招人|录用|面试).{0,16}(看重|主要看|更看|优先看|重视).{0,8}(项目|作品)/;
+    const screening=/(初筛|筛简历|简历筛选).{0,12}(看重|优先|先看|主要看|考虑).{0,8}(院校|学校|学历)/;
+    const assertive=(t:string)=>!/[?？]|是否|并非|不|没|假如|吗|比如|不是|分别/.test(t);
+    for(const prior of [...recent].reverse()){
+      if(assertive(s)&&assertive(prior.text)&&((hiring.test(prior.text)&&screening.test(s))||(screening.test(prior.text)&&hiring.test(s))))return offer('stages',prior);
+      const term=concepts.find(g=>g.some(k=>contains(norm(s),k))&&g.some(k=>contains(norm(prior.text),k)))?.[0];
+      if(!term)continue;
+      const hit=discussionClues([prior,row],term,0).find(c=>c.kind!=='branch');
+      if(hit&&hit.kind!=='branch')return offer(hit.kind,prior);
+    }
+    recent.push(row);
+  }
+  return {push,current,clear};
+}
 export function reasoningRole(text:string){
   const s=text.normalize('NFKC').trim();
   if(/\?|是否|为什么|能否|如何|吗$/.test(s))return 'question';

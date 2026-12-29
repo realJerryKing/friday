@@ -473,7 +473,7 @@ window.__ModuleLoader__.load({
         failed&&h(Alert,{message:cn?'日程需为 CSV、JSON 或文本，最多 40 项、64 KiB。':'Use CSV, JSON or text, ≤40 entries and 64 KiB.'}),
         !!topics.length&&h('strong',null,`${topics.filter(x=>x.done).length}/${topics.length} · ${cn?'预计剩余':'Remaining'} ${left} min`),
         open&&meeting&&!busy&&h(FollowUp,{meeting,meetings,local,groups,minutes:topics.some(x=>x.budget)?left:null,goal,cn}),
-        open&&meeting&&focus&&h(DiscussionClues,{rows,term:focus.keyword??focus.title,afterPause:meeting.afterPause,minutes:topics.some(x=>x.budget)?left:null,cn,jump}),
+        open&&meeting&&focus&&h('details',null,h('summary',null,cn?'回看议题线索（可能已过时）':'Review earlier clues (may be stale)'),h(DiscussionClues,{rows,term:focus.keyword??focus.title,afterPause:meeting.afterPause,minutes:topics.some(x=>x.budget)?left:null,cn,jump})),
         open&&topics.map((x,i)=>h(Topic,{key:i,x,i,rows,update,jump,cn,goal,share:shares[i],remove:()=>set(topics.filter((_,j)=>i!==j))})))
     }
     function Topic({x,i,rows,update,jump,cn,goal,share,remove}){
@@ -707,7 +707,14 @@ window.__ModuleLoader__.load({
         requestAnimationFrame(() => list.current?.querySelector(`[data-row="${row.id}"]`)?.scrollIntoView({ block: 'center' }))
       }
       const citations = (meeting.citations ?? []).filter(rowFor)
+      const prompt=meeting.prompt
+      const hints=cn?{stages:'初筛和录用可能是不同环节。能举个例子，什么样的项目能让候选人通过简历初筛？',premise:'如果把前提换成一样的条件，两种建议还会不同吗？',repeat:'这个问题又出现了。刚才的回应里，哪一点还需要一个具体例子？'}:
+        {stages:'Screening and hiring may differ. What project would help an applicant pass the first screen?',premise:'Would these recommendations differ under the same assumptions?',repeat:'This question came up again. What still needs an example?'}
       return h('section', { style: { marginTop: 14 } },
+        !blocked&&prompt&&prompt.expires>Date.now()&&prompt.ids.every(rowFor)&&h('article',null,
+          h('small',null,cn?'本地追问建议 · 请核对上下文':'Local suggestion · check context'),
+          h('strong',null,hints[prompt.kind]),h('div',{className:'friday-row'},prompt.ids.map(id=>h('button',{key:id,onClick:()=>jump(id)},`#${id} ${clock(rowFor(id).atMs)}`)),
+            button(cn?'略过':'Dismiss',()=>act({action:'dismissPrompt',id:meeting.id,through:prompt.ids[1]})))),
         h(Plan,{rows,t,jump,meeting,local,meetings,groups,busy}),
         h(Actions,{meeting,local,rowFor,jump,cn,act,busy,rows}),
         !busy&&h(Compare,{meeting,meetings,local,rows,jump,cn}),

@@ -69,6 +69,26 @@ test('decisions persist by opt-in only; storage failure rolls back and forgettin
   await g.act('persist',{id,enabled:false});assert.deepEqual((await read()).items,[]);assert.equal(disk,undefined);
 });
 
+test('private live prompt retracts, expires, respects pauses, and does not grant access',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:100000});
+  const f=fixture();t.after(f.dispose);
+  const {id}=await f.act('rehearse',{title:'合成',mic:false});
+  const emit=f.workers[0].event,state=(state:string)=>emit({kind:'state',state});
+  const first=()=>emit(speech('录用主要看项目经验')),second=()=>emit(speech('初筛优先考虑院校'));
+  const view=async()=>(await f.status())[0];
+  state('streaming');first();state('paused');state('streaming');second();
+  assert.equal((await view()).prompt,undefined);first();
+  const info=await view();assert.deepEqual(info.prompt?.ids,['2','3']);assert.equal(info.reads,0);
+  assert.doesNotMatch(JSON.stringify(info),/项目经验|院校/);
+  emit(speech('这是两个阶段，面试才看项目'));assert.equal((await view()).prompt,undefined);
+  first();second();assert.equal((await view()).prompt,undefined);
+  t.mock.timers.tick(60000);first();second();assert.equal((await view()).prompt?.kind,'stages');
+  await assert.rejects(f.act('dismissPrompt',{id,through:'3'}));
+  await f.act('dismissPrompt',{id,through:'8'});assert.equal((await view()).prompt,undefined);
+  t.mock.timers.tick(60000);first();second();assert.ok((await view()).prompt);
+  t.mock.timers.tick(45000);assert.equal((await view()).prompt,undefined);
+});
+
 test('prepared reasoning survives window rollover after consent and excludes pre-pause lines',async t=>{
   const f=fixture({load:()=>[],save(){},remove(){}});t.after(f.dispose);
   const {id}=await f.act('rehearse',{title:'合成',mic:false});

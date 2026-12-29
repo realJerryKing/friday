@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {links} from './links.ts';
 import {evidence} from './panel-evidence.ts';
-import {coverage,reasoningWindow,reasoningRole} from './facilitate.ts';
+import {coverage,reasoningWindow,reasoningRole,intervention} from './facilitate.ts';
 import {minutes} from './panel-minutes.ts';
 import type {archive} from './archive.ts';
 import type {launch} from './supervisor.ts';
@@ -96,6 +96,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
   }catch{entries.clear();store=undefined;archiveError=true;}
   const pending=new Map<string,ReturnType<typeof setTimeout>>();
   const windows=new WeakMap<Entry,ReturnType<typeof reasoningWindow>>();
+  const prompts=new WeakMap<Entry,ReturnType<typeof intervention>>();
   function reasoning(m:Entry){
     let index=windows.get(m);
     if(!index){
@@ -142,7 +143,8 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
       return {archiveError,meetings:Array.from(entries.values(),entry=>{
         const b=active(entry);
         const {rows,marks,epochs,target,worker,levels,shared,plan,brief,actions,...info}=entry;
-        return {...info,openTasks:actions?.filter(a=>a.kind==='task'&&!a.done).length??0,briefState:b?.card?b.card.feedback??'ready':b?.packet?'read':b?'waiting':'',
+        const prompt=entry.state==='streaming'?prompts.get(entry)?.current(Date.now()):undefined;
+        return {...info,...(prompt?{prompt:structuredClone(prompt)}:{}),openTasks:actions?.filter(a=>a.kind==='task'&&!a.done).length??0,briefState:b?.card?b.card.feedback??'ready':b?.packet?'read':b?'waiting':'',
           levels:{...levels},markCount:marks.size,sharedCount:shared?.size??0,count:rows.length,afterPause:epochs.at(-1)??0};
       }).reverse()};
     }
@@ -195,6 +197,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
         if(closed||m.endedAt!==undefined)return;
         if(e.kind==='state'&&m.state!=='stopping'&&(e.state==='connecting'||e.state==='streaming'||e.state==='paused')){
           m.state=e.state;
+          if(e.state!=='streaming')prompts.delete(m);
           if(e.state==='paused'&&m.epochs.at(-1)!==m.rows.length)m.epochs.push(m.rows.length);
           if(e.state!=='streaming')m.levels={remote:0,mic:0};
           if(e.state==='paused'){windows.delete(m);flush(m);}
@@ -212,6 +215,9 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
           const row={id:String(m.rows.length+1),text,speaker,atMs};
           reasoning(m).push(row);
           m.rows.push(row);
+          if(m.state==='streaming'){
+            const coach=prompts.get(m)??intervention();prompts.set(m,coach);coach.push(row,Date.now());
+          }
           schedule(m);
         }else if(e.kind==='recovery'&&typeof e.notice==='string')m.notice=e.notice;
         else if(e.kind==='end'){normal=e.outcome==='stopped';m.state='stopping';}
@@ -228,6 +234,11 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
     }
     const m=typeof id==='string'?entries.get(id):undefined;
     if(!m)reject('会议不存在。');
+    if(action==='dismissPrompt'){
+      exact('id','through');const coach=prompts.get(m);
+      if(!coach||m.state!=='streaming'||typeof args.through!=='string'||coach.current(Date.now())?.ids[1]!==args.through)reject();
+      coach.clear();return {};
+    }
     // A UI association only: never grant an agent permission to read the transcript.
     // Keep it through worker exit, so even a short rehearsal can finish before navigation.
     if(action==='bind'){
