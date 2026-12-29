@@ -1,5 +1,7 @@
 # Friday
 
+开发预览：[离线导入 DSH Meeting 转写和会议日程](docs/import.md)。目前只供本地验证，尚未接入工作台。
+
 Friday 为 Agent 提供实时人类协作能力，从会议开始。**首个产品是 DeepSeek Harness（DSH）插件**：主持人直接操作工作台，回看讨论依据，按需让 DSH 接手分析和后续任务。CLI 留给开发与诊断，不是用户入口。
 
 **本地优先 · DSH 负责通用推理 · Friday 负责感知与协作证据**。参见[产品决策与验收路线](docs/dsh.md)。专用硬件是长期验证方向，[联邦协作](docs/collaboration.md)是远期设计，不是当前使用前提。
