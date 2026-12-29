@@ -151,6 +151,32 @@ test('return to a discussion: only explicit, current, uncorrected evidence is re
   }
 });
 
+test('new evidence invalidates pending, in-flight and visible cards without granting another read',async t=>{
+  const f=fixture({load:()=>[],save(){},remove(){}});t.after(f.dispose);
+  const {id}=await f.act('rehearse',{title:'合成',mic:false});
+  const binding={id,sessionId:'test'},emit=f.workers[0].event;
+  const allow=()=>f.act('authorizeTopic',{...binding,version:1,topic:0});
+  const ask=(action:string,params={})=>f.query('test',{action,...params},new AbortController().signal);
+  const state=async()=>(await f.status())[0];
+  emit({kind:'state',state:'streaming'});emit(speech('我建议读研'));
+  await f.act('bind',binding);await f.act('persist',{id,enabled:true});
+  await f.act('savePlan',{id,plan:{goal:'测试',topics:[{title:'读研',budget:5}],version:1}});
+  await f.act('permission',{...binding,enabled:true});await allow();
+  emit(speech('更正一下，刚才说错了'));assert.throws(()=>ask('strategy'));
+  assert.equal((await state()).reads,0);assert.equal((await state()).briefState,'outdated');
+  await allow();const packet=ask('strategy');
+  const card={ticket:packet.ticket,finding:'观点可能有变',question:'前提是什么？',quotes:[{id:'1',text:'我建议读研'}]};
+  emit(speech('我不建议考研'));assert.throws(()=>ask('suggest',card));assert.throws(()=>ask('strategy'));
+  assert.equal((await state()).reads,1);
+  await allow();const fresh=ask('strategy');assert.notEqual(fresh.ticket,packet.ticket);
+  assert.throws(()=>ask('suggest',card));ask('suggest',{...card,ticket:fresh.ticket});
+  emit(speech('投影仪已打开'));assert.equal((await state()).briefState,'ready');
+  emit(speech('读研需要考虑机会成本'));assert.equal((await state()).briefState,'outdated');
+  assert.equal((await f.act('strategyView',binding)).view,null);
+  await assert.rejects(f.act('strategyFeedback',{...binding,ticket:fresh.ticket,feedback:'used'}));
+  assert.equal((await state()).reads,2);assert.throws(()=>ask('strategy'));
+});
+
 test('prepared reasoning survives window rollover after consent and excludes pre-pause lines',async t=>{
   const f=fixture({load:()=>[],save(){},remove(){}});t.after(f.dispose);
   const {id}=await f.act('rehearse',{title:'合成',mic:false});

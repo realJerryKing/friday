@@ -487,6 +487,7 @@ function companion(deps) {
   const pending = /* @__PURE__ */ new Map();
   const windows = /* @__PURE__ */ new WeakMap();
   const prompts = /* @__PURE__ */ new WeakMap();
+  const outdated = /* @__PURE__ */ new WeakSet();
   function reasoning(m) {
     let index = windows.get(m);
     if (!index) {
@@ -535,6 +536,7 @@ function companion(deps) {
       m.plan = void 0;
       m.brief = void 0;
       prompts.delete(m);
+      outdated.delete(m);
       m.actions = void 0;
       m.actionVersion = randomUUID();
     }
@@ -567,7 +569,7 @@ function companion(deps) {
           ...info,
           ...prompt ? { prompt: structuredClone(prompt) } : {},
           openTasks: actions?.filter((a) => a.kind === "task" && !a.done).length ?? 0,
-          briefState: b?.card ? b.card.feedback ?? "ready" : b?.packet ? "read" : b ? "waiting" : "",
+          briefState: b?.card ? b.card.feedback ?? "ready" : b?.packet ? "read" : b ? "waiting" : entry.granted && outdated.has(entry) ? "outdated" : "",
           levels: { ...levels },
           markCount: marks.size,
           sharedCount: shared?.size ?? 0,
@@ -601,7 +603,11 @@ function companion(deps) {
         if (closed || m2.endedAt !== void 0) return;
         if (e.kind === "state" && m2.state !== "stopping" && (e.state === "connecting" || e.state === "streaming" || e.state === "paused")) {
           m2.state = e.state;
-          if (e.state !== "streaming") prompts.delete(m2);
+          if (e.state !== "streaming") {
+            prompts.delete(m2);
+            m2.brief = void 0;
+            outdated.delete(m2);
+          }
           if (e.state === "paused" && m2.epochs.at(-1) !== m2.rows.length) m2.epochs.push(m2.rows.length);
           if (e.state !== "streaming") m2.levels = { remote: 0, mic: 0 };
           if (e.state === "paused") {
@@ -627,6 +633,16 @@ function companion(deps) {
           const row = { id: String(m2.rows.length + 1), text, speaker, atMs };
           reasoning(m2).push(row);
           m2.rows.push(row);
+          const b = active(m2);
+          if (b && m2.plan) {
+            const topic = m2.plan.topics[b.topic];
+            const changed = /更正|说错|撤回|收回|改口|纠正|已经回答|下一个议题|下一题|换个话题|刚才.{0,10}有误|\b(?:retract|correction|next topic)\b/i.test(text);
+            const relevant = coverage([row], topic.keyword?.trim() || topic.title).count > 0;
+            if (changed || relevant && reasoningRole(text) !== "question") {
+              m2.brief = void 0;
+              outdated.add(m2);
+            }
+          }
           if (m2.state === "streaming") {
             const coach = prompts.get(m2) ?? intervention(m2.plan);
             prompts.set(m2, coach);
@@ -729,6 +745,7 @@ function companion(deps) {
       if (!m.granted) {
         m.citations = [];
         m.brief = void 0;
+        outdated.delete(m);
         unlink(m);
       }
       return {};
@@ -794,6 +811,7 @@ function companion(deps) {
       if (m.epochs.at(-1) === m.rows.length) reject("恢复后尚无新发言。");
       const topic = m.plan.topics[index];
       const selection = reasoning(m).select(topic.keyword?.trim() || topic.title);
+      outdated.delete(m);
       m.brief = { topic: index, selection, ticket: randomUUID(), through: m.rows.length, expires: Date.now() + 3e5, epoch: m.epochs.length, state: m.state };
       return {};
     }
@@ -824,6 +842,7 @@ function companion(deps) {
         reject("本机保存失败。");
       }
       prompts.delete(m);
+      outdated.delete(m);
       m.brief = void 0;
       return { version: next.version };
     }

@@ -1501,8 +1501,9 @@
       }
       function Strategy({ meeting, local, t, act, busy, jump }) {
         const cn = t("title") === "会议中心", [plan, setPlan] = useState(null), [index, pick] = useState(0);
-        const [view, show] = useState(null), [error, fail] = useState(false), [nonce, retry] = useState(0);
+        const [snapshot, show] = useState(null), [error, fail] = useState(false), [nonce, retry] = useState(0);
         const { id, sessionId, briefState } = meeting;
+        const view = briefState && briefState !== "outdated" && snapshot?.expires > Date.now() ? snapshot : null;
         useEffect(() => {
           const req = new AbortController(), signal = AbortSignal.any([req.signal, AbortSignal.timeout(8e3)]);
           fail(false);
@@ -1525,6 +1526,7 @@
           "article",
           null,
           h("div", { className: "friday-row" }, h("strong", null, cn ? "Agent 主持卡" : "Agent facilitation"), button(cn ? "刷新已存议程" : "Reload saved plan", refresh, busy)),
+          briefState === "outdated" && h("p", { role: "status" }, cn ? "新发言可能改变判断，已撤销旧卡或请求。需要更新时请重新授权，不会自动重读。" : "New evidence may change the advice. Card or request withdrawn. Authorize again to refresh; no automatic reads."),
           error && h(Alert, { message: t("syncError") }),
           !view && !plan?.topics.length && h("small", null, cn ? "请先保存议程，再刷新。" : "Save an agenda and reload."),
           !view && !!plan?.topics.length && h(

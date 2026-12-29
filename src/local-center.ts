@@ -97,6 +97,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
   const pending=new Map<string,ReturnType<typeof setTimeout>>();
   const windows=new WeakMap<Entry,ReturnType<typeof reasoningWindow>>();
   const prompts=new WeakMap<Entry,ReturnType<typeof intervention>>();
+  const outdated=new WeakSet<Entry>();
   function reasoning(m:Entry){
     let index=windows.get(m);
     if(!index){
@@ -124,7 +125,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
   function forget(m:Entry){
     if(m.saved){
       try{store!.remove(m.id);}catch{reject('未能移除本机副本。请检查存储权限。');}
-      cancel(m);m.saved=false;m.saveError=false;m.plan=undefined;m.brief=undefined;prompts.delete(m);
+      cancel(m);m.saved=false;m.saveError=false;m.plan=undefined;m.brief=undefined;prompts.delete(m);outdated.delete(m);
       m.actions=undefined;m.actionVersion=randomUUID();
     }
     for(const other of entries.values())if(other.historyId===m.id)unlink(other);
@@ -144,7 +145,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
         const b=active(entry);
         const {rows,marks,epochs,target,worker,levels,shared,plan,brief,actions,...info}=entry;
         const prompt=entry.state==='streaming'?prompts.get(entry)?.current(Date.now()):undefined;
-        return {...info,...(prompt?{prompt:structuredClone(prompt)}:{}),openTasks:actions?.filter(a=>a.kind==='task'&&!a.done).length??0,briefState:b?.card?b.card.feedback??'ready':b?.packet?'read':b?'waiting':'',
+        return {...info,...(prompt?{prompt:structuredClone(prompt)}:{}),openTasks:actions?.filter(a=>a.kind==='task'&&!a.done).length??0,briefState:b?.card?b.card.feedback??'ready':b?.packet?'read':b?'waiting':entry.granted&&outdated.has(entry)?'outdated':'',
           levels:{...levels},markCount:marks.size,sharedCount:shared?.size??0,count:rows.length,afterPause:epochs.at(-1)??0};
       }).reverse()};
     }
@@ -197,7 +198,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
         if(closed||m.endedAt!==undefined)return;
         if(e.kind==='state'&&m.state!=='stopping'&&(e.state==='connecting'||e.state==='streaming'||e.state==='paused')){
           m.state=e.state;
-          if(e.state!=='streaming')prompts.delete(m);
+          if(e.state!=='streaming'){prompts.delete(m);m.brief=undefined;outdated.delete(m);}
           if(e.state==='paused'&&m.epochs.at(-1)!==m.rows.length)m.epochs.push(m.rows.length);
           if(e.state!=='streaming')m.levels={remote:0,mic:0};
           if(e.state==='paused'){windows.delete(m);flush(m);}
@@ -215,6 +216,15 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
           const row={id:String(m.rows.length+1),text,speaker,atMs};
           reasoning(m).push(row);
           m.rows.push(row);
+          const b=active(m);
+          if(b&&m.plan){
+            const topic=m.plan.topics[b.topic];
+            const changed=/更正|说错|撤回|收回|改口|纠正|已经回答|下一个议题|下一题|换个话题|刚才.{0,10}有误|\b(?:retract|correction|next topic)\b/i.test(text);
+            const relevant=coverage([row],topic.keyword?.trim()||topic.title).count>0;
+            if(changed||(relevant&&reasoningRole(text)!=='question')){
+              m.brief=undefined;outdated.add(m);
+            }
+          }
           if(m.state==='streaming'){
             const coach=prompts.get(m)??intervention(m.plan);prompts.set(m,coach);coach.push(row,Date.now());
           }
@@ -255,7 +265,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
       if(!m.sessionId||m.sessionId!==args.sessionId||typeof args.enabled!=='boolean')reject();
       if(args.enabled && m.reads>=30)reject('本场读取次数已用完。');
       m.granted=args.enabled;
-      if(!m.granted){m.citations=[];m.brief=undefined;unlink(m);}
+      if(!m.granted){m.citations=[];m.brief=undefined;outdated.delete(m);unlink(m);}
       return {};
     }
     if(action==='persist'){
@@ -302,6 +312,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
       if(m.epochs.at(-1)===m.rows.length)reject('恢复后尚无新发言。');
       const topic=m.plan.topics[index];
       const selection=reasoning(m).select(topic.keyword?.trim()||topic.title);
+      outdated.delete(m);
       m.brief={topic:index,selection,ticket:randomUUID(),through:m.rows.length,expires:Date.now()+300000,epoch:m.epochs.length,state:m.state};
       return {};
     }
@@ -323,6 +334,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
       const old=m.plan;m.plan=next;flush(m);
       if(m.saveError){m.plan=old;reject('本机保存失败。');}
       prompts.delete(m);
+      outdated.delete(m);
       m.brief=undefined;
       return {version:next.version};
     }
