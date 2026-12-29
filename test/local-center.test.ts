@@ -7,12 +7,13 @@ type Deps=Parameters<typeof companion>[0];
 type Start=Parameters<Deps['launch']>[0];
 type Event=Parameters<Deps['launch']>[1];
 
-function fixture(){
+function fixture(store?:Deps['store']){
   const targets:Source[]=[11,12,21,31,41].map(pid=>({pid,name:`应用${pid}`,started:`1300000000000000${pid}`,
     active:true,ancestors:pid===12?[11]:[]}));
   const workers:{start:Start;event:Event;exit:()=>void;commands:string[];disposed:number}[]=[];
   const flags={windowsLocalReady:true,offlineRehearsalReady:true,failLaunch:false};
   const center=companion({
+    store,
     preflight:()=>({...flags,hints:[]} as ReturnType<Deps['preflight']>),
     listSources:async()=>structuredClone(targets),
     launch(start,event,exit){
@@ -31,6 +32,54 @@ function fixture(){
 }
 
 const speech=(text:string,speaker='应用音频',atMs=0)=>({kind:'upsert',row:{text,speaker,atMs}});
+
+test('damaged archive stays untouched and does not prevent in-memory controls',async()=>{
+  const f=fixture({load:()=>[{id:'broken'}],save(){assert.fail()},remove(){assert.fail()}});
+  assert.equal((await f.act('status')).archiveError,true);
+  const {id}=await f.act('rehearse',{title:'合成',mic:false});
+  await assert.rejects(f.act('persist',{id,enabled:true}),PanelError);
+  await f.act('stop',{id});assert.deepEqual(f.workers[0].commands,['stop']);f.dispose();
+});
+
+test('restart preserves only opted-in rows, marks, binding and usage, never access or workers',async()=>{
+  const disk=new Map();
+  const store={load:()=>structuredClone([...disk.values()]),save:v=>disk.set(v.id,structuredClone(v)),remove:id=>disk.delete(id)};
+  const f=fixture(store),signal=new AbortController().signal;
+  const {id}=await f.act('rehearse',{title:'合成',mic:false});
+  const binding={id,sessionId:'A'};
+  await f.act('bind',binding);await f.act('permission',{...binding,enabled:true});
+  f.workers[0].event(speech('决定采用方案甲。'));assert.equal(disk.size,0);
+  await f.act('persist',{id,enabled:true});await f.act('bookmark',{id,rowId:'1'});
+  f.query('A',{action:'recent'},signal);
+  f.workers[0].event(speech('新内容','应用音频',3000));f.dispose();
+  const g=fixture(store),[m]=await g.status();
+  assert.equal(m.state,'interrupted');assert.equal(m.count,2);assert.equal(m.sessionId,'A');assert.equal(m.reads,1);
+  assert.equal(m.markCount,1);assert.equal(m.granted,false);assert.equal(g.workers.length,0);
+  assert.throws(()=>g.query('A',{action:'recent'},signal));
+  assert.ok(!('granted' in disk.get(id)));assert.ok(!('target' in disk.get(id)));
+  await g.act('persist',{id,enabled:false});assert.equal(disk.size,0);assert.equal((await g.rows(id)).rows.length,2);
+  g.dispose();assert.equal(disk.size,0);
+});
+
+test('sharing is constrained to an explicit snapshot of starred lines, not future marks or other sessions',async()=>{
+  const f=fixture({load:()=>[],save(){},remove(){}}),signal=new AbortController().signal;
+  const {id}=await f.act('rehearse',{title:'历史',mic:false});
+  f.workers[0].event(speech('已分享'));f.workers[0].event(speech('未分享'));f.workers[0].exit();
+  await f.act('persist',{id,enabled:true});await f.act('bookmark',{id,rowId:'1'});
+  const b={...(await f.act('rehearse',{title:'当前',mic:false})),sessionId:'B'};
+  await f.act('bind',b);await f.act('permission',{...b,enabled:true});
+  const ask=()=>f.query('B',{action:'history'},signal);
+  assert.throws(ask);await f.act('share',{...b,historyId:id});
+  await f.act('bookmark',{id,rowId:'2'});
+  assert.deepEqual(ask().items.map(i=>i.text),['已分享']);
+  assert.throws(()=>f.query('B',{action:'history',id},signal));
+  assert.throws(()=>f.query('A',{action:'history'},signal));
+  assert.equal(f.query('B',{action:'line',lineId:'1'},signal).items.length,0);
+  await f.act('bookmark',{id,rowId:'1'});assert.throws(ask);
+  await f.act('share',{...b,historyId:id});await f.act('permission',{...b,enabled:false});
+  await f.act('permission',{...b,enabled:true});assert.throws(ask);
+  await f.act('share',{...b,historyId:id});await f.act('delete',{id});assert.throws(ask);f.dispose();
+});
 
 test('only the granted bound session can read evidence; no argument can select a meeting',async()=>{
   const {act,query,status,workers,dispose}=fixture();

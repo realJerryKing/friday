@@ -1,6 +1,8 @@
 import {randomUUID} from 'node:crypto';
 import {links} from './links.ts';
 import {evidence} from './panel-evidence.ts';
+import {minutes} from './panel-minutes.ts';
+import type {archive} from './archive.ts';
 import type {launch} from './supervisor.ts';
 import type {listSources} from './sources.ts';
 import type {preflight} from '../scripts/preflight.ts';
@@ -8,6 +10,7 @@ import type {preflight} from '../scripts/preflight.ts';
 type Source=Awaited<ReturnType<typeof listSources>>[number];
 type Row={id:string;text:string;speaker:string;atMs:number};
 type Entry={id:string;sessionId?:string;title:string;mic:boolean;source:string;rehearsal:boolean;startedAt:number;endedAt?:number;
+  saved:boolean;saveError:boolean;restored:boolean;historyId?:string;shared?:Set<string>;
   granted:boolean;reads:number;chars:number;citations:string[];
   state:'connecting'|'streaming'|'paused'|'stopping'|'ended'|'interrupted';notice?:string;
   progress?:number;rows:Row[];marks:Set<string>;epochs:number[];target?:Source;worker?:ReturnType<typeof launch>;levels:{remote:number;mic:number}};
@@ -15,11 +18,64 @@ export class PanelError extends Error {}
 function reject(message='请求无效，请刷新后重试。'):never {throw new PanelError(message);}
 const overlap=(a:Source,b:Source)=>a.pid===b.pid || a.ancestors.includes(b.pid) || b.ancestors.includes(a.pid);
 
-// Only an owner panel gets this API. The tool and slash paths use a separate, synthetic manager.
-export function companion(deps:{launch:typeof launch;listSources:typeof listSources;preflight:typeof preflight}) {
+type Store=ReturnType<typeof archive>;
+function snapshot(m:Entry){
+  const {id,title,sessionId,mic,rehearsal,startedAt,endedAt,state,rows,epochs,reads,chars}=m;
+  return {version:1,id,title,sessionId,mic,rehearsal,startedAt,endedAt,state,rows,epochs,reads,chars,marks:[...m.marks]};
+}
+function restore(raw:unknown):Entry {
+  const {version,id,title,sessionId,mic,rehearsal,startedAt,endedAt,state,rows,epochs,reads,chars,marks}=raw as ReturnType<typeof snapshot>;
+  const safe=(n:number)=>Number.isSafeInteger(n)&&n>=0;
+  if(version!==1||typeof id!=='string'||!/^[a-f0-9-]{36}$/.test(id)||typeof title!=='string'||!title.trim()||title.length>60||
+    (sessionId!==undefined&&(typeof sessionId!=='string'||!sessionId||sessionId.length>256||/[\s\x00-\x1f\x7f]/.test(sessionId)))||
+    typeof mic!=='boolean'||typeof rehearsal!=='boolean'||!safe(startedAt)||(endedAt!==undefined&&!safe(endedAt))||
+    !safe(reads)||reads>30||!safe(chars)||chars>3000*reads||!Array.isArray(rows)||rows.length>100000||
+    !Array.isArray(epochs)||epochs.length>rows.length+1||epochs.some((n,i)=>!safe(n)||n>rows.length||(i>0&&n<=epochs[i-1]))||
+    !Array.isArray(marks)||marks.length>rows.length)throw Error();
+  let size=0;
+  const clean=rows.map(({id,text,speaker,atMs},i)=>{
+    if(String(i+1)!==id||!safe(atMs)||typeof text!=='string'||!text.trim()||text.length>16384||(size+=text.length)>8_000_000||
+      !(speaker==='应用音频'||(mic&&speaker==='本机麦克风')))throw Error();
+    return {id,text,speaker,atMs};
+  });
+  if(marks.some(key=>typeof key!=='string'||clean[Number(key)-1]?.id!==key))throw Error();
+  const ended=state==='ended'&&endedAt!==undefined;
+  return {id,title,sessionId,mic,rehearsal,startedAt,endedAt:endedAt??startedAt+(clean.at(-1)?.atMs??0),state:ended?'ended':'interrupted',
+    notice:ended?undefined:'从本地快照恢复；记录可能不完整，未恢复采集。',source:'本机归档',rows:clean,epochs,marks:new Set(marks),
+    reads,chars,granted:false,citations:[],saved:true,saveError:false,restored:true,levels:{remote:0,mic:0}};
+}
+
+export function companion(deps:{launch:typeof launch;listSources:typeof listSources;preflight:typeof preflight;store?:Store}) {
   const entries=new Map<string,Entry>();
   const choices=new Map<string,{target:Source;expires:number}>();
   let closed=false;
+  let store=deps.store;
+  let archiveError=false;
+  try{
+    const history=(store?.load()??[]).map(restore).sort((a,b)=>a.startedAt-b.startedAt);
+    for(const m of history){
+      if(entries.has(m.id)||(m.sessionId&&history.some(n=>n!==m&&n.sessionId===m.sessionId)))throw Error();
+      entries.set(m.id,m);
+    }
+  }catch{entries.clear();store=undefined;archiveError=true;}
+  const pending=new Map<string,ReturnType<typeof setTimeout>>();
+  function cancel(m:Entry){clearTimeout(pending.get(m.id));pending.delete(m.id);}
+  function flush(m:Entry){
+    cancel(m);
+    if(!m.saved||!store)return;
+    try{store.save(snapshot(m));m.saveError=false;}catch{m.saveError=true;}
+  }
+  function schedule(m:Entry){
+    if(m.saved&&!pending.has(m.id))pending.set(m.id,setTimeout(()=>flush(m),2500).unref());
+  }
+  function unlink(m:Entry){m.historyId=undefined;m.shared=undefined;}
+  function forget(m:Entry){
+    if(m.saved){
+      try{store!.remove(m.id);}catch{reject('未能移除本机副本。请检查存储权限。');}
+      cancel(m);m.saved=false;m.saveError=false;
+    }
+    for(const other of entries.values())if(other.historyId===m.id)unlink(other);
+  }
   async function discover(){
     try{return await deps.listSources();}catch{reject('无法列出应用音源，请检查 Windows 音频服务和音源组件。');}
   }
@@ -31,7 +87,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
     const exact=(...keys:string[])=>{if(Object.keys(args).some(k=>k!=='action'&&!keys.includes(k)))reject();};
     if(action==='status'){
       exact();
-      return {meetings:Array.from(entries.values(),({rows,marks,epochs,target,worker,levels,...info})=>({...info,levels:{...levels},count:rows.length})).reverse()};
+      return {archiveError,meetings:Array.from(entries.values(),({rows,marks,epochs,target,worker,levels,shared,...info})=>({...info,levels:{...levels},markCount:marks.size,sharedCount:shared?.size??0,count:rows.length})).reverse()};
     }
     if(action==='sources'){
       exact();
@@ -74,7 +130,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
         if(other.target&&overlap(target,other.target))reject('音源进程树重叠，请选择独立应用。');
       }
       const m:Entry={id:randomUUID(),title:title.trim(),mic,source:target?.name??'离线样本',target,rehearsal,
-        granted:false,reads:0,chars:0,citations:[],
+        granted:false,reads:0,chars:0,citations:[],saved:false,restored:false,saveError:false,
         startedAt:Date.now(),state:'connecting',rows:[],epochs:[],marks:new Set(),levels:{remote:0,mic:0}};
       let normal=false,chars=0;
       entries.set(m.id,m);
@@ -84,6 +140,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
           m.state=e.state;
           if(e.state==='paused'&&m.epochs.at(-1)!==m.rows.length)m.epochs.push(m.rows.length);
           if(e.state!=='streaming')m.levels={remote:0,mic:0};
+          if(e.state==='paused')flush(m);
         }else if(e.kind==='level'&&m.state==='streaming'&&(e.channel==='remote'||(e.channel==='mic'&&mic))&&typeof e.value==='number'&&Number.isFinite(e.value)){
           m.levels[e.channel]=Math.min(1,Math.max(0,e.value));
         }else if(rehearsal&&e.kind==='progress'&&typeof e.value==='number'&&e.value<=1&&e.value>=(m.progress??0)){
@@ -96,12 +153,15 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
           }
           chars+=text.length;
           m.rows.push({id:String(m.rows.length+1),text,speaker,atMs});
+          schedule(m);
         }else if(e.kind==='recovery'&&typeof e.notice==='string')m.notice=e.notice;
         else if(e.kind==='end'){normal=e.outcome==='stopped';m.state='stopping';}
       }
       function exit(){
+        if(closed||m.endedAt!==undefined)return;
         m.endedAt=Date.now();m.state=normal?'ended':'interrupted';m.levels={remote:0,mic:0};m.worker=undefined;
         if(!normal)m.notice??='本地识别意外中断，请核对音源、模型与授权后重新开始。';
+        flush(m);
       }
       try{m.worker=deps.launch(target?{type:'start',pid:target.pid,started:target.started,mic}:{type:'rehearse',mic},event,exit);}
       catch{entries.delete(m.id);reject('无法启动本地识别进程。');}
@@ -117,7 +177,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
       if(typeof session!=='string'||!session||session.length>256||/[\s\x00-\x1f\x7f]/.test(session))reject();
       if((m.sessionId && m.sessionId!==session)||[...entries.values()].some(other=>other!==m&&other.sessionId===session))
         reject('会议或对话已绑定，请刷新后重试。');
-      m.sessionId=session;
+      m.sessionId=session;flush(m);
       return {id:m.id};
     }
     if(action==='permission'){
@@ -125,8 +185,26 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
       if(!m.sessionId||m.sessionId!==args.sessionId||typeof args.enabled!=='boolean')reject();
       if(args.enabled && m.reads>=30)reject('本场读取次数已用完。');
       m.granted=args.enabled;
-      if(!m.granted)m.citations=[];
+      if(!m.granted){m.citations=[];unlink(m);}
       return {};
+    }
+    if(action==='persist'){
+      exact('id','enabled');
+      if(typeof args.enabled!=='boolean')reject();
+      if(!args.enabled){forget(m);return {};}
+      if(!store)reject('本机存储不可用，请检查配置目录与归档文件。');
+      const prior=m.saved;m.saved=true;flush(m);
+      if(m.saveError){m.saved=prior;reject('本机保存失败，请检查磁盘与权限。');}
+      return {};
+    }
+    if(action==='minutes'){exact('id');return {items:minutes(m.rows,m.epochs)};}
+    if(action==='share'){
+      exact('id','sessionId','historyId');
+      if(!m.granted||!m.sessionId||args.sessionId!==m.sessionId)reject();
+      if(args.historyId===null){unlink(m);return {};}
+      const other=typeof args.historyId==='string'?entries.get(args.historyId):undefined;
+      if(!other||other===m||!other.saved||!other.endedAt||!other.marks.size)reject();
+      m.historyId=other.id;m.shared=new Set(other.marks);return {};
     }
     if(action==='review'){
       exact('id');
@@ -151,10 +229,14 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
       exact('id','rowId');
       if(typeof rowId!=='string'||m.rows[Number(rowId)-1]?.id!==rowId)reject();
       if(!m.marks.delete(rowId))m.marks.add(rowId);
+      if(!m.marks.has(rowId))for(const entry of entries.values())if(entry.historyId===id){
+        entry.shared?.delete(rowId);if(!entry.shared?.size)unlink(entry);
+      }
+      flush(m);
       return {};
     }
     exact('id');
-    if(action==='delete'&&m.endedAt!==undefined){entries.delete(m.id);return {};}
+    if(action==='delete'&&m.endedAt!==undefined){forget(m);entries.delete(m.id);return {};}
     if(!m.worker||m.state==='stopping')reject('会议正在结束或已结束。');
     if(action==='stop')m.state='stopping';
     else if(action==='resume'&&m.state==='paused')m.state='connecting';
@@ -167,11 +249,15 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
     const m=[...entries.values()].find(entry=>entry.sessionId===sessionId);
     if(!m?.granted)reject('当前对话无读取权限。请在对应 Friday 右栏确认授权。');
     if(m.reads>=30)reject('本场读取次数已用完。');
-    const result=evidence(m.rows,m.marks,m.epochs,args);
+    const history=args?.action==='history';
+    const source=history?entries.get(m.historyId??''):m;
+    if(!source||(history&&(!source.saved||!m.shared?.size||Object.keys(args).some(k=>k!=='action'&&k!=='limit'))))reject('没有可读取的历史标记。');
+    const result=history?evidence(source.rows,m.shared!,source.epochs,{...args,action:'marked'}):evidence(m.rows,m.marks,m.epochs,args);
     m.reads++;
     m.chars+=result.items.reduce((sum,row)=>sum+row.text.length,0);
-    m.citations=result.items.map(row=>row.id);
-    return {...result,readsRemaining:30-m.reads,interrupted:m.state==='interrupted',hasPauses:m.epochs.length>0};
+    m.citations=history?[]:result.items.map(row=>row.id);
+    if(m.saved){flush(m);if(m.saveError){m.granted=false;unlink(m);reject('读取计数保存失败，已撤销授权。');}}
+    return {...result,scope:history?'history':'current',readsRemaining:30-m.reads,interrupted:source.state==='interrupted',hasPauses:source.epochs.length>0};
   }
-  return {act,query,dispose(){closed=true;for(const m of entries.values())m.worker?.dispose();entries.clear();choices.clear();}};
+  return {act,query,dispose(){closed=true;for(const m of entries.values()){if(pending.has(m.id))flush(m);m.worker?.dispose();}entries.clear();choices.clear();}};
 }

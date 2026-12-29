@@ -53,7 +53,7 @@ window.__ModuleLoader__.load({
           const result = await call(id ? { action, id } : { action }, request.signal)
           if (closed || request !== pending) return
           if (!Array.isArray(result?.meetings)) throw Error()
-          publish({ meetings: result.meetings, busy: false, error: false })
+          publish({ meetings: result.meetings, archiveError:!!result.archiveError, busy: false, error: false })
         } catch {
           if (!closed && request === pending) publish({ ...snapshot, busy: false, error: true })
         } finally {
@@ -76,6 +76,15 @@ window.__ModuleLoader__.load({
     function inProgress(m) { return !['ended', 'interrupted'].includes(m.state) }
 
     const zh = {
+      archiveError:'本机归档不可用，当前仅使用内存。请备份并检查配置目录 data/friday 的文件与权限。',
+      shareTitle:'跨场记忆 · 仅分享标星原文',shareHint:'选择一场已保存的历史会议，仅允许当前对话读取其此刻已标星的内容。摘录可能发送给模型并留在聊天中。请先确认分享许可。',shareNow:'确认分享标星',unshare:'撤回历史分享',chooseHistory:'选择历史会议',sharedFrom:'已分享历史标记',
+      historySearch:'按标题筛选历史会议', noHistory:'没有匹配的历史会议。',
+      saved:'本机保存已开启', unsaved:'本机保存已关闭', restored:'从本机恢复', saveError:'本机保存失败，副本可能不完整。请及时导出转写。',
+      saveOn:'开启本机保存', saveOff:'关闭并删除本机副本', confirmSave:'确认开启', confirmErase:'确认关闭并删除副本',
+      saveHint:'本场已有和后续的转写、标记、会议标题及会话绑定将以明文保存在本机，不保存音频。退出时可能丢失最后几句。',
+      eraseHint:'关闭后将删除本场已保存的本机副本，内存中的会议记录仍保留。此操作不会删除对话或已导出的文件。',
+      minutes:'结构化线索', generate:'生成线索', regenerate:'重新生成', generating:'正在提取线索…', noClues:'未找到相关线索。',
+      minutesHint:'根据生成时的转写提取，仅供复核，并非定论。点击编号查看原文。', decision:'决定', task:'待办', dispute:'分歧', question:'疑问',
       citations:'最近引用',jumpId:'发言编号',jump:'定位',invalidId:'未找到此编号，请核对已同步的发言。',
       grant:'允许本对话读取',revoke:'撤销授权',approved:'已授权',denied:'未授权',usage:'读取次数',characters:'摘录字符（非 Token）',
       disclosure:'允许当前对话的 Agent 按需读取本场转写（含后续发言）。摘录可能发送给所选模型并保留在聊天记录中。撤销只阻止新的读取。请确认已有分享许可。',
@@ -95,16 +104,25 @@ window.__ModuleLoader__.load({
       mic: '麦克风', include: '同时转写我的默认麦克风', taken: '麦克风已由其他会议使用。', sample: '静默样本', trial: '用样本试转写',
       offline: '只处理离线样本，不采集应用或麦克风。', consent: '我已获得参会者同意，授权本次采集并在本机转写所选应用及其子进程的声音',
       plusMic: '和我的默认麦克风', capture: '开始本地转写', newHint: '请先自行入会。Friday 不会入会或发言。切换面板不会停止采集。',
-      memory: '转写在各对话间共享，仅保存在内存。重启或卸载前请手动导出。', limit: '最多同时进行 3 场会议，请先结束一场。',
+      memory: '转写默认仅保留在内存中。如需跨重启保留，请在会议详情中开启本机保存或手动导出。', limit: '最多同时进行 3 场会议，请先结束一场。',
       background: '本地会议尚未停止，切换到文本演练不会中止采集。', refreshSources: '刷新应用列表', required: '必填，最多 60 字', sampleMic: '模拟麦克风声道',
       noMeetings: '暂无会议。新增会议后，可选择应用或试用静默样本。', noSource: '没有可用的应用音频。请先让目标应用播放声音再刷新。',
       connecting: '连接中', streaming: '转写中', stopping: '正在结束', interrupted: '已中断', stopLocal: '停止', active: '进行中',
-      remove: '删除', confirm: '确认删除', irreversible: '删除此会议及全部转写和标记？无法撤销。', mark: '标记', unmark: '取消标记', marked: '只看标记',
+      remove: '删除', confirm: '确认删除', irreversible: '删除此会议、全部转写和标记，以及已保存的本机副本？此操作无法撤销。', mark: '标记', unmark: '取消标记', marked: '只看标记',
       search: '搜索发言或来源', follow: '跟随最新', older: '上一页', newer: '下一页', noMatch: '没有匹配的发言。', emptyLocal: '没有转写内容。',
       copy: '复制全部', copied: '已复制全部转写。', download: '导出全部 TXT', sent: '已请求下载，请检查下载列表。', transferError: '操作失败，请检查剪贴板或下载权限。',
       syncError: '请求未确认，请刷新并核对会议状态。', retry: '重试', disconnected: '同步中断，采集可能仍在继续，请刷新核对。',
     }
     const en = {
+      archiveError:'Archive unavailable. Memory only. Back up and inspect data/friday in this profile.',
+      shareTitle:'Cross-meeting memory · starred lines only',shareHint:'Allow this chat to read currently starred lines from one saved meeting. Excerpts may reach the model and remain in chat. Confirm permission to share first.',shareNow:'Confirm sharing',unshare:'Revoke sharing',chooseHistory:'Select a past meeting',sharedFrom:'Shared history',
+      historySearch:'Filter past meetings by title', noHistory:'No matching past meetings.',
+      saved:'Local saving on', unsaved:'Local saving off', restored:'Restored from disk', saveError:'Local save failed. The copy may be incomplete. Export the transcript now.',
+      saveOn:'Enable local saving', saveOff:'Turn off and delete local copy', confirmSave:'Confirm saving', confirmErase:'Confirm and delete local copy',
+      saveHint:'Existing and future transcripts, bookmarks, meeting title and chat binding will be stored in plain text on this device. Audio is not saved. The last few lines may be lost on exit.',
+      eraseHint:'Turning off saving deletes the saved copy on this device. The meeting stays in memory. Chats and exported files are not deleted.',
+      minutes:'Structured clues', generate:'Generate clues', regenerate:'Regenerate', generating:'Finding clues…', noClues:'No clues found.',
+      minutesHint:'Clues reflect the transcript at generation time, not confirmed conclusions. Select a line number to check the source.', decision:'Decision', task:'Task', dispute:'Disagreement', question:'Question',
       citations:'Recent citations',jumpId:'Line number',jump:'Jump',invalidId:'Line not found. Check synced lines.',
       grant:'Allow this chat to read',revoke:'Revoke access',approved:'Allowed',denied:'Off',usage:'Reads',characters:'Excerpt characters (not tokens)',
       disclosure:'Allow this chat’s agent to request excerpts of this meeting, including future speech. Excerpts may reach the selected model and remain in chat history. Revoking only stops new reads. Confirm permission to share first.',
@@ -126,11 +144,11 @@ window.__ModuleLoader__.load({
       mic: 'Microphone', include: 'Include my default microphone', taken: 'Another meeting is using the microphone.', sample: 'Silent sample', trial: 'Try a sample',
       offline: 'Uses offline samples only, without app or microphone capture.', consent: 'I have participant consent and authorize local capture and transcription of the selected app and its subprocesses',
       plusMic: ' and my default microphone', capture: 'Start local transcription', newHint: 'Join the meeting yourself. Friday does not join or speak. Switching panels does not stop capture.',
-      memory: 'Transcripts are shared across chats and kept in memory only. Export before restarting or unloading.', limit: 'Up to 3 concurrent meetings. Stop one first.',
+      memory: 'Transcripts stay in memory by default. To keep them across restarts, enable local saving in meeting details or export them.', limit: 'Up to 3 concurrent meetings. Stop one first.',
       background: 'A local meeting is still active. Switching to text rehearsals does not stop capture.', refreshSources: 'Refresh apps', required: 'Required, up to 60 characters', sampleMic: 'Simulate microphone channel',
       noMeetings: 'No meetings yet. Create one to select an app or try a silent sample.', noSource: 'No audio apps found. Play audio in the target app, then refresh.',
       connecting: 'Connecting', streaming: 'Transcribing', stopping: 'Stopping', interrupted: 'Interrupted', stopLocal: 'Stop', active: 'In progress',
-      remove: 'Delete', confirm: 'Confirm deletion', irreversible: 'Delete this meeting, transcript and bookmarks? This cannot be undone.', mark: 'Bookmark', unmark: 'Unmark', marked: 'Bookmarks only',
+      remove: 'Delete', confirm: 'Confirm deletion', irreversible: 'Delete this meeting, transcript, bookmarks and any saved copy on this device? This cannot be undone.', mark: 'Bookmark', unmark: 'Unmark', marked: 'Bookmarks only',
       search: 'Search speech or source', follow: 'Follow latest', older: 'Previous', newer: 'Next', noMatch: 'No matching speech.', emptyLocal: 'No transcript.',
       copy: 'Copy all', copied: 'Full transcript copied.', download: 'Export all TXT', sent: 'Download requested. Check your downloads.', transferError: 'Check clipboard or download permissions.',
       syncError: 'Request not confirmed. Refresh and check meeting status.', retry: 'Retry', disconnected: 'Sync interrupted. Capture may still be running. Refresh to check.',
@@ -330,6 +348,23 @@ window.__ModuleLoader__.load({
       }
       return h('div', { className: 'friday-row' }, t('level'), channel('remote', meeting.rehearsal?t('sample'):t('source')), meeting.mic && channel('mic', meeting.rehearsal?t('sampleMic'):t('mic')))
     }
+    function LocalSaving({ meeting, t, act, busy }) {
+      const [confirming, confirm] = useState(false)
+      const enabled = !meeting.saved
+      function persist() {
+        confirm(false)
+        act({ action: 'persist', id: meeting.id, enabled })
+      }
+      return h(React.Fragment, null,
+        h(Alert, { message: meeting.saveError && t('saveError') }),
+        h('details', { onToggle: e => { if (!e.currentTarget.open) confirm(false) } },
+          h('summary', null, t(meeting.saved ? 'saved' : 'unsaved'), meeting.restored && ` · ${t('restored')}`),
+          h('small', null, t(enabled ? 'saveHint' : 'eraseHint')),
+          h('div', { className: 'friday-row' }, confirming ? h(React.Fragment, null,
+            button(t('cancel'), () => confirm(false)),
+            button(t(enabled ? 'confirmSave' : 'confirmErase'), persist, busy, enabled ? 'friday-primary' : 'friday-danger')) :
+            button(t(enabled ? 'saveOn' : 'saveOff'), () => confirm(true), busy))))
+    }
     function Transcript({ meeting, local, t, act, busy, revision }) {
       const { id, count } = meeting
       const [data, setData] = useState({ rows: [], marks: new Set(), loaded: false, revision: -1 })
@@ -339,6 +374,21 @@ window.__ModuleLoader__.load({
       const [jumpId, setJumpId] = useState('')
       const [pairs, setPairs] = useState([])
       const [reviewing, review] = useState(false)
+      const [minutes, setMinutes] = useState(null)
+      const minutesRequest = useRef(null)
+      useEffect(() => () => minutesRequest.current?.abort(), [id])
+      async function generateMinutes() {
+        if (minutesRequest.current) return
+        const req = minutesRequest.current = new AbortController()
+        setMinutes({ pending: true })
+        try {
+          const signal = AbortSignal.any([req.signal, AbortSignal.timeout(8000)])
+          const { items } = await local.call({ action: 'minutes', id }, signal)
+          if (!req.signal.aborted) setMinutes({ items })
+        } catch {
+          if (!req.signal.aborted) setMinutes({ error: true })
+        } finally { minutesRequest.current = null }
+      }
       const [marked, onlyMarked] = useState(false)
       const [page, turn] = useState(null)
       const [feedback, report] = useState('')
@@ -425,6 +475,14 @@ window.__ModuleLoader__.load({
           h('button', { type: 'submit', disabled: loading }, t('jump'))),
         citations.length > 0 && h('div', { className: 'friday-row' }, h('small', null, t('citations')),
           citations.map(key => h('button', { key, type: 'button', className: 'friday-cite', onClick: () => jump(key) }, `#${key}`))),
+        h('details', null, h('summary', null, t('minutes')),
+          h('small', null, t('minutesHint')),
+          h('div', { className: 'friday-row' }, button(t(minutes?.pending ? 'generating' : minutes?.items ? 'regenerate' : 'generate'),
+            generateMinutes, blocked || !!minutes?.pending)),
+          h(Alert, { message: minutes?.error && t('failed') }),
+          minutes?.items && (minutes.items.length ? minutes.items.map(item => h('article', { key: `${item.kind}-${item.id}` },
+            h('strong', null, t(item.kind)), ' ', button(`#${item.id}`, () => jump(String(item.id)), false, 'friday-cite'), item.text)) :
+            h('small', { role: 'status' }, t('noClues')))),
         h('details',{onToggle:e=>review(e.currentTarget.open)},h('summary',null,t('notes')),
           h('small',null,t('reviewHint')),pairs.length ? pairs.map(pair=>h('article',{key:pair.question},
             [pair.question,pair.response].map(key=>{
@@ -443,6 +501,19 @@ window.__ModuleLoader__.load({
         pages > 1 && h('div', { className: 'friday-row' }, button(t('older'), () => turn(current - 1), current === 1), `${current} / ${pages}`,
           button(t('newer'), () => turn(current + 1), current === pages), button(t('latest'), () => turn(null), page == null)))
     }
+    function HistoryAccess({meeting,meetings,act,busy,error,t,pinned}) {
+      const [choice,choose]=useState('')
+      const options=meetings.filter(m=>m.saved && m.id!==meeting.id && m.endedAt && m.markCount)
+      const set=historyId=>{choose('');return act({action:'share',id:meeting.id,sessionId:meeting.sessionId,historyId})}
+      const label=m=>`${m.title} · ${new Date(m.startedAt).toLocaleString()}`
+      const source=options.find(m=>m.id===meeting.historyId)
+      if(source)return h('div',{className:'friday-row'},h('small',null,`${t('sharedFrom')} · ${label(source)} · ★ ${meeting.sharedCount}`),button(t('unshare'),()=>set(null),busy))
+      if(!pinned||!options.length)return null
+      return h('details',null,h('summary',null,t('shareTitle')),h('small',null,t('shareHint')),
+        h('select',{value:choice,onChange:e=>choose(e.target.value),'aria-label':t('chooseHistory')},h('option',{value:''},t('chooseHistory')),
+          options.map(m=>h('option',{key:m.id,value:m.id},`${label(m)} · ★ ${m.markCount}`))),
+        button(t('shareNow'),()=>set(choice),busy||error||!options.some(m=>m.id===choice)))
+    }
     function AgentAccess({ meeting, act, busy, error, t }) {
       const [confirming, confirm] = useState(false)
       const set = enabled => {
@@ -458,9 +529,12 @@ window.__ModuleLoader__.load({
         h('small',null,`${t('usage')} ${meeting.reads}/30 · ${t('characters')} ${meeting.chars}`))
     }
     function LocalCenter({ ctx, local, t, switchMode, pinned }) {
-      const { meetings, busy: syncing, error } = React.useSyncExternalStore(local.subscribe, local.getSnapshot)
+      const { meetings, busy: syncing, error, archiveError } = React.useSyncExternalStore(local.subscribe, local.getSnapshot)
       const [selected, select] = useState(null)
       const [creating, create] = useState(false)
+      const [historyQuery, filterHistory] = useState('')
+      const titleFilter = creating ? '' : historyQuery.trim().toLowerCase()
+      const visibleMeetings = titleFilter ? meetings.filter(m => inProgress(m) || m.title.toLowerCase().includes(titleFilter)) : meetings
       const [busy, wait] = useState(false)
       const [message, show] = useState('')
       const [confirm, ask] = useState(false)
@@ -515,6 +589,7 @@ window.__ModuleLoader__.load({
         h('header', null, h(Icon, { size: 19, active: true }), h('strong', { className: 'friday-grow' }, t('brand')),
           (syncing || busy) && h('progress', { style: { width: 42 }, 'aria-label': t('loading') }),
           button(t('status'), () => { local.run(); refresh(n => n + 1) }, busy || syncing),
+          archiveError && h(Alert,{message:t('archiveError')}),
           pinned ? button(t('title'), () => ctx.layout.selectPanel('friday')) :
             button(`← ${t(meeting || creating ? 'title' : 'back')}`, () => meeting || creating ? open(null) : ctx.layout.selectPanel(null), busy)),
         h(Alert, { message: error && t('disconnected') }), h(Alert, { message }),
@@ -528,7 +603,9 @@ window.__ModuleLoader__.load({
           meeting.rehearsal && Number.isFinite(meeting.progress) && h('label',{className:'friday-row'},t('sampleProgress'),h('progress',{max:1,value:meeting.progress}),`${Math.floor(meeting.progress*100)}%`),
           inProgress(meeting) && !error && h(Levels, { meeting, t }),
           h(Alert, { message: meeting.notice }),
+          h(LocalSaving, { key: `saving-${meeting.id}-${meeting.saved}`, meeting, t, act, busy: busy || error }),
           meeting.sessionId && (pinned || meeting.granted) && h(AgentAccess,{key:`access-${meeting.id}`,meeting,act,busy,error,t}),
+          meeting.granted && h(HistoryAccess,{key:`history-${meeting.id}`,meeting,meetings,act,busy,error,t,pinned}),
           h(Transcript, { key: meeting.id, meeting, local, t, act, busy: busy || error, revision })) : pinned ?
           h('p', {role:'status'}, t(syncing ? 'loading' : 'missingMeeting')) : h(React.Fragment, null,
           h('nav', null, h('h1', { className: 'friday-grow' }, t('local')),
@@ -538,8 +615,12 @@ window.__ModuleLoader__.load({
           creating && h('small', null, t('autoChat')),
           creating && h(NewMeeting, { local, t, act, busy, disabled: full || error, taken: active.some(m => !m.rehearsal && m.mic), cancel: () => open(null) }),
           !creating && !meetings.length && !syncing && !error && h('p', null, t('noMeetings')),
-          h('div', { className: 'friday-cards' }, meetings.map(m => h('button', { key: m.id, type: 'button', disabled: busy, className: 'friday-card', onClick: () => open(m.id) },
+          !creating && meetings.length > active.length && h('div', { className: 'friday-row' },
+            h('input', { type: 'search', value: historyQuery, placeholder: t('historySearch'), 'aria-label': t('historySearch'), onChange: e => filterHistory(e.target.value) }),
+            visibleMeetings.length === active.length && h('small', { role: 'status' }, t('noHistory'))),
+          h('div', { className: 'friday-cards' }, visibleMeetings.map(m => h('button', { key: m.id, type: 'button', disabled: busy, className: 'friday-card', onClick: () => open(m.id) },
             h('span', { className: 'friday-row' }, h(State, { meeting: m, t }), h('small', null, `${t('lines')} ${m.count}`)),
+            m.saveError ? h('small', { className: 'friday-danger' }, t('saveError')) : m.saved && h('small', null, t(m.restored ? 'restored' : 'saved')),
             h('strong', null, m.title), metadata(m), m.notice && h('small', { className: 'friday-danger' }, m.notice),
             h('span', { className: 'friday-open' }, t('open'), h('span', { 'aria-hidden': true }, '→')))))),
         h('p', null, h('small', null, t(pinned ? 'privateNote' : 'memory'), !pinned && meeting && inProgress(meeting) && !meeting.rehearsal ? ` ${t('newHint')}` : '')))

@@ -147,8 +147,8 @@ function evidence(rows, marks, epochs, args) {
       break;
     }
     case "recent": {
-      const minutes = Object.hasOwn(args, "minutes") ? integer(args.minutes, 60) : 5;
-      const since = rows.reduce((ms, r) => Math.max(ms, r.atMs), 0) - minutes * 6e4;
+      const minutes2 = Object.hasOwn(args, "minutes") ? integer(args.minutes, 60) : 5;
+      const since = rows.reduce((ms, r) => Math.max(ms, r.atMs), 0) - minutes2 * 6e4;
       score = (r) => Number(r.atMs >= since);
       break;
     }
@@ -200,6 +200,34 @@ function evidence(rows, marks, epochs, args) {
   return { items, truncated };
 }
 
+// src/panel-minutes.ts
+function statement(s) {
+  if (/[?？]|[吗呢吧][。！!]*$|请问|是否|能否|有没有|要不要|是不是|能不能|谁|哪|如何|怎么|何时|什么|如果|假如|除非|可能|也许|建议|提议|考虑|暂定|待定|打算|希望|取消|撤回|作废/u.test(s)) return;
+  if (/不同意|不赞成|不认同|反对|有异议|有分歧|存在分歧|意见不一|没谈拢|保留意见|有不同看法/u.test(s) && !/(?:不|没|无|未|并非|没有|无人|消除|解决).{0,6}(?:不同意|不赞成|不认同|反对|异议|分歧|不同看法|保留意见)|意见一致|(?:分歧|异议).{0,6}(?:消除|解决|不存在)/u.test(s)) return "dispute";
+  if (/没|未(?!来)|并非|无需|无须|别让|尚待|再说|算了/u.test(s)) return;
+  if (/^(?:(?:我们|大家|会议|团队|本次会议)?(?:已经|已|最终|正式|一致)*决定(?!权|性|因素|书|于)|决议[：:]|就这么定|那就定|就按.+执行|一致通过|最终确定)/u.test(s) && !/不再算|不算|不是|不确定|不做决定/u.test(s)) return "decision";
+  if (/不|无待办|已经|已完成|已提交|已交付|已处理|已关闭|结束了/u.test(s)) return;
+  if (/待办[：:](?!无|暂无)|由.{1,32}负责(?!人)|我(?:来(?!自|到|了|说|看|讲)|负责|承诺)|请.{0,40}(?:确认|跟进|提交|完成|整理|核对|补充|更新)|我(?:会|将|今天|明天|下周|会后).{0,16}(?:确认|跟进|提交|完成|整理|交付|发送|补充|更新|发给|联系)/u.test(s)) return "task";
+}
+function minutes(rows, epochs) {
+  let epoch = 0;
+  const ordered = rows.map((r, i) => {
+    while (epoch < epochs.length && epochs[epoch] <= i) epoch++;
+    return { ...r, segment: r.id, revision: 1, topic: String(epoch) };
+  }).sort((a, b) => a.atMs - b.atMs);
+  const questions = new Set(links({ rows: ordered, gaps: [] }).map((q) => q.question.segment));
+  const counts = { decision: 0, task: 0, dispute: 0, question: 0 };
+  const items = [];
+  for (let i = ordered.length - 1; i >= 0 && items.length < 32; i--) {
+    const { id, text } = ordered[i];
+    const kind = questions.has(id) ? "question" : statement(text.replace(/\s+/gu, ""));
+    if (!kind || counts[kind] >= 8) continue;
+    counts[kind]++;
+    items.push({ kind, id, text: text.slice(0, 240).replace(/[\uD800-\uDBFF]$/u, "") });
+  }
+  return items;
+}
+
 // src/local-center.ts
 var PanelError = class extends Error {
 };
@@ -207,10 +235,97 @@ function reject(message = "请求无效，请刷新后重试。") {
   throw new PanelError(message);
 }
 var overlap = (a, b) => a.pid === b.pid || a.ancestors.includes(b.pid) || b.ancestors.includes(a.pid);
+function snapshot(m) {
+  const { id, title, sessionId, mic, rehearsal, startedAt, endedAt, state, rows, epochs, reads, chars } = m;
+  return { version: 1, id, title, sessionId, mic, rehearsal, startedAt, endedAt, state, rows, epochs, reads, chars, marks: [...m.marks] };
+}
+function restore(raw) {
+  const { version, id, title, sessionId, mic, rehearsal, startedAt, endedAt, state, rows, epochs, reads, chars, marks } = raw;
+  const safe = (n) => Number.isSafeInteger(n) && n >= 0;
+  if (version !== 1 || typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id) || typeof title !== "string" || !title.trim() || title.length > 60 || sessionId !== void 0 && (typeof sessionId !== "string" || !sessionId || sessionId.length > 256 || /[\s\x00-\x1f\x7f]/.test(sessionId)) || typeof mic !== "boolean" || typeof rehearsal !== "boolean" || !safe(startedAt) || endedAt !== void 0 && !safe(endedAt) || !safe(reads) || reads > 30 || !safe(chars) || chars > 3e3 * reads || !Array.isArray(rows) || rows.length > 1e5 || !Array.isArray(epochs) || epochs.length > rows.length + 1 || epochs.some((n, i) => !safe(n) || n > rows.length || i > 0 && n <= epochs[i - 1]) || !Array.isArray(marks) || marks.length > rows.length) throw Error();
+  let size = 0;
+  const clean = rows.map(({ id: id2, text, speaker, atMs }, i) => {
+    if (String(i + 1) !== id2 || !safe(atMs) || typeof text !== "string" || !text.trim() || text.length > 16384 || (size += text.length) > 8e6 || !(speaker === "应用音频" || mic && speaker === "本机麦克风")) throw Error();
+    return { id: id2, text, speaker, atMs };
+  });
+  if (marks.some((key) => typeof key !== "string" || clean[Number(key) - 1]?.id !== key)) throw Error();
+  const ended = state === "ended" && endedAt !== void 0;
+  return {
+    id,
+    title,
+    sessionId,
+    mic,
+    rehearsal,
+    startedAt,
+    endedAt: endedAt ?? startedAt + (clean.at(-1)?.atMs ?? 0),
+    state: ended ? "ended" : "interrupted",
+    notice: ended ? void 0 : "从本地快照恢复；记录可能不完整，未恢复采集。",
+    source: "本机归档",
+    rows: clean,
+    epochs,
+    marks: new Set(marks),
+    reads,
+    chars,
+    granted: false,
+    citations: [],
+    saved: true,
+    saveError: false,
+    restored: true,
+    levels: { remote: 0, mic: 0 }
+  };
+}
 function companion(deps) {
   const entries = /* @__PURE__ */ new Map();
   const choices = /* @__PURE__ */ new Map();
   let closed = false;
+  let store = deps.store;
+  let archiveError = false;
+  try {
+    const history = (store?.load() ?? []).map(restore).sort((a, b) => a.startedAt - b.startedAt);
+    for (const m of history) {
+      if (entries.has(m.id) || m.sessionId && history.some((n) => n !== m && n.sessionId === m.sessionId)) throw Error();
+      entries.set(m.id, m);
+    }
+  } catch {
+    entries.clear();
+    store = void 0;
+    archiveError = true;
+  }
+  const pending = /* @__PURE__ */ new Map();
+  function cancel(m) {
+    clearTimeout(pending.get(m.id));
+    pending.delete(m.id);
+  }
+  function flush(m) {
+    cancel(m);
+    if (!m.saved || !store) return;
+    try {
+      store.save(snapshot(m));
+      m.saveError = false;
+    } catch {
+      m.saveError = true;
+    }
+  }
+  function schedule(m) {
+    if (m.saved && !pending.has(m.id)) pending.set(m.id, setTimeout(() => flush(m), 2500).unref());
+  }
+  function unlink(m) {
+    m.historyId = void 0;
+    m.shared = void 0;
+  }
+  function forget(m) {
+    if (m.saved) {
+      try {
+        store.remove(m.id);
+      } catch {
+        reject("未能移除本机副本。请检查存储权限。");
+      }
+      cancel(m);
+      m.saved = false;
+      m.saveError = false;
+    }
+    for (const other of entries.values()) if (other.historyId === m.id) unlink(other);
+  }
   async function discover() {
     try {
       return await deps.listSources();
@@ -219,10 +334,10 @@ function companion(deps) {
     }
   }
   async function act(args, signal) {
-    const check = () => {
+    const check2 = () => {
       if (closed || signal.aborted) reject("操作已取消。");
     };
-    check();
+    check2();
     if (!args || typeof args !== "object" || Array.isArray(args)) reject();
     const { action, id, mic, title, sourceId, offset, rowId } = args;
     const exact = (...keys) => {
@@ -230,7 +345,7 @@ function companion(deps) {
     };
     if (action === "status") {
       exact();
-      return { meetings: Array.from(entries.values(), ({ rows, marks, epochs, target, worker, levels, ...info }) => ({ ...info, levels: { ...levels }, count: rows.length })).reverse() };
+      return { archiveError, meetings: Array.from(entries.values(), ({ rows, marks, epochs, target, worker, levels, shared, ...info }) => ({ ...info, levels: { ...levels }, markCount: marks.size, sharedCount: shared?.size ?? 0, count: rows.length })).reverse() };
     }
     if (action === "sources") {
       exact();
@@ -242,7 +357,7 @@ function companion(deps) {
         ready = false;
         hints.push("无法列出音源，请检查音频服务和音源组件。");
       }
-      check();
+      check2();
       for (const [key, c] of choices) if (c.expires < Date.now()) choices.delete(key);
       const sources = targets.slice(0, 128).map((target) => {
         const token = randomUUID();
@@ -259,6 +374,7 @@ function companion(deps) {
           m2.state = e.state;
           if (e.state === "paused" && m2.epochs.at(-1) !== m2.rows.length) m2.epochs.push(m2.rows.length);
           if (e.state !== "streaming") m2.levels = { remote: 0, mic: 0 };
+          if (e.state === "paused") flush(m2);
         } else if (e.kind === "level" && m2.state === "streaming" && (e.channel === "remote" || e.channel === "mic" && mic) && typeof e.value === "number" && Number.isFinite(e.value)) {
           m2.levels[e.channel] = Math.min(1, Math.max(0, e.value));
         } else if (rehearsal && e.kind === "progress" && typeof e.value === "number" && e.value <= 1 && e.value >= (m2.progress ?? 0)) {
@@ -276,17 +392,20 @@ function companion(deps) {
           }
           chars += text.length;
           m2.rows.push({ id: String(m2.rows.length + 1), text, speaker, atMs });
+          schedule(m2);
         } else if (e.kind === "recovery" && typeof e.notice === "string") m2.notice = e.notice;
         else if (e.kind === "end") {
           normal = e.outcome === "stopped";
           m2.state = "stopping";
         }
       }, exit = function() {
+        if (closed || m2.endedAt !== void 0) return;
         m2.endedAt = Date.now();
         m2.state = normal ? "ended" : "interrupted";
         m2.levels = { remote: 0, mic: 0 };
         m2.worker = void 0;
         if (!normal) m2.notice ??= "本地识别意外中断，请核对音源、模型与授权后重新开始。";
+        flush(m2);
       };
       const rehearsal = action === "rehearse";
       exact("mic", "title", ...rehearsal ? [] : ["sourceId", "consent"]);
@@ -302,7 +421,7 @@ function companion(deps) {
         choices.delete(sourceId);
         const prior = choice.target;
         target = (await discover()).find((t) => t.pid === prior.pid && t.started === prior.started && t.name === prior.name);
-        check();
+        check2();
         if (!target) reject("应用已退出或重新启动，请重新选择音源。");
       }
       const live = [...entries.values()].filter((m3) => m3.endedAt === void 0);
@@ -323,6 +442,9 @@ function companion(deps) {
         reads: 0,
         chars: 0,
         citations: [],
+        saved: false,
+        restored: false,
+        saveError: false,
         startedAt: Date.now(),
         state: "connecting",
         rows: [],
@@ -349,6 +471,7 @@ function companion(deps) {
       if (m.sessionId && m.sessionId !== session || [...entries.values()].some((other) => other !== m && other.sessionId === session))
         reject("会议或对话已绑定，请刷新后重试。");
       m.sessionId = session;
+      flush(m);
       return { id: m.id };
     }
     if (action === "permission") {
@@ -356,7 +479,44 @@ function companion(deps) {
       if (!m.sessionId || m.sessionId !== args.sessionId || typeof args.enabled !== "boolean") reject();
       if (args.enabled && m.reads >= 30) reject("本场读取次数已用完。");
       m.granted = args.enabled;
-      if (!m.granted) m.citations = [];
+      if (!m.granted) {
+        m.citations = [];
+        unlink(m);
+      }
+      return {};
+    }
+    if (action === "persist") {
+      exact("id", "enabled");
+      if (typeof args.enabled !== "boolean") reject();
+      if (!args.enabled) {
+        forget(m);
+        return {};
+      }
+      if (!store) reject("本机存储不可用，请检查配置目录与归档文件。");
+      const prior = m.saved;
+      m.saved = true;
+      flush(m);
+      if (m.saveError) {
+        m.saved = prior;
+        reject("本机保存失败，请检查磁盘与权限。");
+      }
+      return {};
+    }
+    if (action === "minutes") {
+      exact("id");
+      return { items: minutes(m.rows, m.epochs) };
+    }
+    if (action === "share") {
+      exact("id", "sessionId", "historyId");
+      if (!m.granted || !m.sessionId || args.sessionId !== m.sessionId) reject();
+      if (args.historyId === null) {
+        unlink(m);
+        return {};
+      }
+      const other = typeof args.historyId === "string" ? entries.get(args.historyId) : void 0;
+      if (!other || other === m || !other.saved || !other.endedAt || !other.marks.size) reject();
+      m.historyId = other.id;
+      m.shared = new Set(other.marks);
       return {};
     }
     if (action === "review") {
@@ -384,10 +544,18 @@ function companion(deps) {
       exact("id", "rowId");
       if (typeof rowId !== "string" || m.rows[Number(rowId) - 1]?.id !== rowId) reject();
       if (!m.marks.delete(rowId)) m.marks.add(rowId);
+      if (!m.marks.has(rowId)) {
+        for (const entry of entries.values()) if (entry.historyId === id) {
+          entry.shared?.delete(rowId);
+          if (!entry.shared?.size) unlink(entry);
+        }
+      }
+      flush(m);
       return {};
     }
     exact("id");
     if (action === "delete" && m.endedAt !== void 0) {
+      forget(m);
       entries.delete(m.id);
       return {};
     }
@@ -403,19 +571,152 @@ function companion(deps) {
     const m = [...entries.values()].find((entry) => entry.sessionId === sessionId);
     if (!m?.granted) reject("当前对话无读取权限。请在对应 Friday 右栏确认授权。");
     if (m.reads >= 30) reject("本场读取次数已用完。");
-    const result = evidence(m.rows, m.marks, m.epochs, args);
+    const history = args?.action === "history";
+    const source = history ? entries.get(m.historyId ?? "") : m;
+    if (!source || history && (!source.saved || !m.shared?.size || Object.keys(args).some((k) => k !== "action" && k !== "limit"))) reject("没有可读取的历史标记。");
+    const result = history ? evidence(source.rows, m.shared, source.epochs, { ...args, action: "marked" }) : evidence(m.rows, m.marks, m.epochs, args);
     m.reads++;
     m.chars += result.items.reduce((sum, row) => sum + row.text.length, 0);
-    m.citations = result.items.map((row) => row.id);
-    return { ...result, readsRemaining: 30 - m.reads, interrupted: m.state === "interrupted", hasPauses: m.epochs.length > 0 };
+    m.citations = history ? [] : result.items.map((row) => row.id);
+    if (m.saved) {
+      flush(m);
+      if (m.saveError) {
+        m.granted = false;
+        unlink(m);
+        reject("读取计数保存失败，已撤销授权。");
+      }
+    }
+    return { ...result, scope: history ? "history" : "current", readsRemaining: 30 - m.reads, interrupted: source.state === "interrupted", hasPauses: source.epochs.length > 0 };
   }
   return { act, query, dispose() {
     closed = true;
-    for (const m of entries.values()) m.worker?.dispose();
+    for (const m of entries.values()) {
+      if (pending.has(m.id)) flush(m);
+      m.worker?.dispose();
+    }
     entries.clear();
     choices.clear();
   } };
 }
+
+// src/archive.ts
+import { randomUUID as randomUUID2 } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync
+} from "node:fs";
+import { dirname, join, resolve } from "node:path";
+var uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+var maxBytes = 32 * 1024 * 1024;
+function check(ok) {
+  if (!ok) throw new Error("Friday 会议归档无效或无法安全访问。");
+}
+function ensureDirectory(path) {
+  const parent = dirname(path);
+  if (parent !== path) ensureDirectory(parent);
+  if (!lstatSync(path, { throwIfNoEntry: false })) mkdirSync(path, { mode: 448 });
+  const info = lstatSync(path);
+  check(info.isDirectory() && !info.isSymbolicLink());
+  return info;
+}
+function parse(bytes2, id) {
+  try {
+    const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes2));
+    check(value?.id === id);
+    return value;
+  } catch {
+    throw new Error("Friday 会议归档损坏。");
+  }
+}
+function archive(dir) {
+  const root = resolve(dir);
+  function prepare() {
+    const info = ensureDirectory(root);
+    check(process.platform === "win32" || (info.mode & 511) === 448);
+  }
+  function file(id) {
+    check(typeof id === "string" && uuid.test(id));
+    return join(root, `${id}.json`);
+  }
+  function read(id) {
+    const path = file(id);
+    const prior = lstatSync(path, { throwIfNoEntry: false });
+    if (!prior) return void 0;
+    check(prior.isFile() && prior.nlink === 1 && prior.size <= maxBytes);
+    const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const info = fstatSync(fd);
+      check(info.isFile() && info.nlink === 1 && info.dev === prior.dev && info.ino === prior.ino);
+      check(info.size === prior.size);
+      const bytes2 = Buffer.alloc(info.size);
+      for (let offset = 0; offset < bytes2.length; ) {
+        const n = readSync(fd, bytes2, offset, bytes2.length - offset, null);
+        check(n > 0);
+        offset += n;
+      }
+      check(fstatSync(fd).size === info.size);
+      return parse(bytes2, id);
+    } finally {
+      closeSync(fd);
+    }
+  }
+  function files() {
+    return readdirSync(root).filter((name) => name.endsWith(".json") && uuid.test(name.slice(0, -5)));
+  }
+  return {
+    load() {
+      prepare();
+      const names = files();
+      check(names.length <= 32);
+      return names.map((name) => {
+        const value = read(name.slice(0, -5));
+        check(value !== void 0);
+        return value;
+      });
+    },
+    save(value) {
+      const id = value.id;
+      const path = file(id);
+      const bytes2 = Buffer.from(JSON.stringify(value));
+      check(bytes2.length <= maxBytes);
+      parse(bytes2, id);
+      prepare();
+      const tmp = join(root, `${randomUUID2()}.tmp`);
+      const fd = openSync(tmp, "wx", 384);
+      try {
+        try {
+          writeFileSync(fd, bytes2);
+          fsyncSync(fd);
+        } finally {
+          closeSync(fd);
+        }
+        if (read(id) === void 0) check(files().length < 32);
+        renameSync(tmp, path);
+      } catch (error) {
+        unlinkSync(tmp);
+        throw error;
+      }
+    },
+    remove(id) {
+      const path = file(id);
+      prepare();
+      if (read(id) !== void 0) unlinkSync(path);
+    }
+  };
+}
+
+// src/local-host.ts
+import { join as join4, isAbsolute as isAbsolute2 } from "node:path";
 
 // src/sources.ts
 import { execFile } from "node:child_process";
@@ -462,17 +763,17 @@ async function listSources() {
 
 // src/supervisor.ts
 import processes from "node:child_process";
-import { accessSync, constants } from "node:fs";
-import { delimiter, isAbsolute, join } from "node:path";
+import { accessSync, constants as constants2 } from "node:fs";
+import { delimiter, isAbsolute, join as join2 } from "node:path";
 function externalNode() {
   const windows = process.platform === "win32";
   const dirs = (process.env.PATH ?? "").split(delimiter);
-  if (windows && process.env.ProgramFiles) dirs.push(join(process.env.ProgramFiles, "nodejs"));
+  if (windows && process.env.ProgramFiles) dirs.push(join2(process.env.ProgramFiles, "nodejs"));
   for (const dir of dirs) {
     if (!isAbsolute(dir)) continue;
-    const exe = join(dir, windows ? "node.exe" : "node");
+    const exe = join2(dir, windows ? "node.exe" : "node");
     try {
-      accessSync(exe, constants.X_OK);
+      accessSync(exe, constants2.X_OK);
       return exe;
     } catch {
     }
@@ -556,10 +857,10 @@ function launch(start, event, exit) {
 }
 
 // scripts/preflight.ts
-import { accessSync as accessSync2, constants as constants2, readdirSync, statSync } from "node:fs";
+import { accessSync as accessSync2, constants as constants3, readdirSync as readdirSync2, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { release } from "node:os";
-import { join as join2 } from "node:path";
+import { join as join3 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 
 // src/local-asr.ts
@@ -570,7 +871,7 @@ var modelDir = fileURLToPath2(new URL("../.local/sherpa-onnx-x-asr-160ms-streami
 function bytes(file) {
   try {
     const info = statSync(file);
-    accessSync2(file, constants2.R_OK);
+    accessSync2(file, constants3.R_OK);
     return info.isFile() ? info.size : 0;
   } catch {
     return 0;
@@ -579,10 +880,10 @@ function bytes(file) {
 function hasModel(dir) {
   if (/^[\\/]{2}/.test(dir)) return false;
   try {
-    const names = readdirSync(dir);
-    return bytes(join2(dir, "tokens.txt")) > 0 && ["encoder", "decoder", "joiner"].every((prefix) => {
+    const names = readdirSync2(dir);
+    return bytes(join3(dir, "tokens.txt")) > 0 && ["encoder", "decoder", "joiner"].every((prefix) => {
       const files = names.filter((name) => name.startsWith(prefix) && name.endsWith(".onnx"));
-      return files.length === 1 && bytes(join2(dir, files[0])) > 0;
+      return files.length === 1 && bytes(join3(dir, files[0])) > 0;
     });
   } catch {
     return false;
@@ -610,9 +911,9 @@ function preflight({
   const nodeSupported = major > 24 || major === 24 && minor >= 2;
   const windows = platform === "win32";
   const windowsBuild = windows ? Number(osRelease.split(".")[2]) || null : null;
-  const capturePresent = bytes(join2(local, "Capture.exe")) > 0;
+  const capturePresent = bytes(join3(local, "Capture.exe")) > 0;
   const modelFiles = hasModel(dir);
-  const size = bytes(join2(local, "test-zh.pcm"));
+  const size = bytes(join3(local, "test-zh.pcm"));
   const syntheticSample = size > 0 && size % 2 === 0 && size < 30 * 32e3;
   const windowsCaptureReady = nodeSupported && windowsBuild !== null && windowsBuild >= 20348 && capturePresent;
   const windowsLocalReady = windowsCaptureReady && asrDependency && modelFiles;
@@ -655,8 +956,9 @@ if (false) {
 }
 
 // src/local-host.ts
-function localHost() {
-  return companion({ launch, listSources, preflight: () => preflight({ dir: modelDir }) });
+function localHost(profile) {
+  const store = profile && isAbsolute2(profile) ? archive(join4(profile, "data", "friday")) : void 0;
+  return companion({ launch, listSources, store, preflight: () => preflight({ dir: modelDir }) });
 }
 export {
   PanelError,
