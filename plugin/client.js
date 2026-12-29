@@ -465,6 +465,15 @@
   }
 
   // src/facilitate.ts
+  function participation(rows, labels) {
+    const groups = /* @__PURE__ */ new Map();
+    for (const row of rows) {
+      const alias = labels.get(row.id) ?? "";
+      const old = groups.get(alias);
+      groups.set(alias, { count: (old?.count ?? 0) + 1, last: old && old.last.atMs > row.atMs ? old.last : row });
+    }
+    return Array.from(groups, ([alias, group]) => ({ alias, ...group }));
+  }
   var concepts = [["读研", "研究生", "考研", "读硕士"], ["就业", "求职", "找工作", "招聘"], ["项目经验", "实践机会", "工程实践", "项目经历"], ["人工智能", "大模型", "ai"], ["芯片验证", "硬件验证", "芯片测试"], ["本科生", "大学生", "本科阶段"]];
   var norm = (s) => s.normalize("NFKC").toLowerCase();
   var contains = (s, k) => k === "ai" ? /(?:^|[^a-z0-9])ai(?![a-z0-9])/.test(s) : s.includes(k);
@@ -1404,7 +1413,75 @@
           )
         );
       }
-      function Transcript({ meeting, local, t, act, busy, revision, pinned }) {
+      function Compare({ meeting, meetings, local, rows, jump, cn }) {
+        const [choice, choose] = useState(""), [term, type] = useState(""), [result, set] = useState(null);
+        const request = useRef(null);
+        const options = meetings.filter((m) => m.id !== meeting.id && m.saved && m.endedAt && m.markCount);
+        const source = options.find((m) => m.id === choice), version = source?.markVersion ?? 0;
+        function reset() {
+          request.current?.abort();
+          set(null);
+        }
+        useEffect(() => () => request.current?.abort(), [choice, version, source?.saved]);
+        async function compare() {
+          reset();
+          const req = request.current = new AbortController();
+          set({ pending: true });
+          try {
+            const old = await local.call({ action: "compareMarked", id: meeting.id, historyId: choice, term, version }, AbortSignal.any([req.signal, AbortSignal.timeout(8e3)]));
+            if (!req.signal.aborted) set({ old, current: coverage(rows, term), size: rows.length, choice, version });
+          } catch {
+            if (!req.signal.aborted) set({ error: true });
+          }
+        }
+        if (!options.length) return null;
+        const valid = source && result?.old && result.version === version && result.choice === choice;
+        return h(
+          "details",
+          { onToggle: (e) => {
+            if (!e.currentTarget.open) {
+              reset();
+              choose("");
+              type("");
+            }
+          } },
+          h("summary", null, cn ? "跨场对照 · 仅本机" : "Local comparison"),
+          h("small", null, cn ? "仅比较所选归档的星标与本场已加载发言。词组命中不代表共识。关闭即清除，不给 Agent 授权。" : "Compare archived stars with loaded lines. Matches are clues only. Close to clear. No Agent access granted."),
+          h(
+            "div",
+            { className: "friday-row" },
+            h(
+              "select",
+              { value: choice, style: { maxWidth: "100%" }, "aria-label": cn ? "历史会议" : "Archive", onChange: (e) => {
+                reset();
+                choose(e.target.value);
+              } },
+              h("option", { value: "" }, cn ? "选择历史会议" : "Select archive"),
+              options.map((m) => h("option", { key: m.id, value: m.id }, `${m.title} · ${new Date(m.startedAt).toLocaleString()} · ★${m.markCount}`))
+            ),
+            h("input", { value: term, maxLength: 80, placeholder: cn ? "议题或关键词" : "Topic or keyword", onChange: (e) => {
+              reset();
+              type(e.target.value);
+            } }),
+            button(cn ? "对照" : "Compare", compare, !source || !term.trim()),
+            button(cn ? "清除" : "Clear", () => {
+              reset();
+              choose("");
+              type("");
+            })
+          ),
+          result?.error && h(Alert, { message: cn ? "请重新选择归档。" : "Select the archive again." }),
+          valid && h(
+            React.Fragment,
+            null,
+            h("strong", null, `${cn ? "历史标记" : "Archived stars"} ${result.old.count}/${result.old.total}`),
+            result.old.items.map((r) => h("p", { key: r.id }, `★ #${r.id} ${clock(r.atMs)} · `, r.text, r.truncated ? "…" : "")),
+            h("strong", null, `${cn ? "本场" : "Current"} ${result.current.count}/${result.size} (+${Math.max(0, rows.length - result.size)})`),
+            result.current.hits.map((r) => h("p", { key: r.id }, button(`#${r.id} ${clock(r.atMs)}`, () => jump(r.id)), r.text.slice(0, 500), r.text.length > 500 ? "…" : ""))
+          )
+        );
+      }
+      function Transcript({ meeting, meetings, local, t, act, busy, revision, pinned }) {
         const { id, count } = meeting;
         const [data, setData] = useState({ rows: [], marks: /* @__PURE__ */ new Set(), loaded: false, revision: -1 });
         const [failure, fail] = useState("");
@@ -1436,6 +1513,17 @@
         const list = useRef(null);
         const download = useRef(null);
         const { rows, marks } = data;
+        const cn = t("title") === "会议中心";
+        const [labels, label] = useState(/* @__PURE__ */ new Map()), [alias, typeAlias] = useState(""), [person, filterPerson] = useState(null);
+        const groups = React.useMemo(() => participation(rows, labels), [rows, labels]);
+        function tag(key, name) {
+          const next = new Map(labels);
+          if (name) next.set(key, name);
+          else next.delete(key);
+          label(next);
+          filterPerson(null);
+          turn(null);
+        }
         useEffect(() => {
           if (!reviewing) return;
           const req = new AbortController();
@@ -1468,7 +1556,7 @@
           return () => req.abort();
         }, [local, id, behind, behind ? rows.length : 0, revision, retry, t]);
         const needle = query.trim().toLowerCase();
-        const matches = React.useMemo(() => !needle && !marked ? rows : rows.filter((r) => (!marked || marks.has(r.id)) && `${r.speaker} ${r.text}`.toLowerCase().includes(needle)), [needle, marked, rows, marks]);
+        const matches = React.useMemo(() => !needle && !marked && person === null ? rows : rows.filter((r) => (!marked || marks.has(r.id)) && (person === null || (labels.get(r.id) ?? "") === person) && `${r.speaker} ${r.text}`.toLowerCase().includes(needle)), [needle, marked, rows, marks, labels, person]);
         const pages = Math.max(1, Math.ceil(matches.length / 80));
         const current = Math.min(page ?? pages, pages);
         const visible = matches.slice(80 * (current - 1), 80 * current);
@@ -1516,6 +1604,7 @@
           setJumpId(key);
           search("");
           onlyMarked(false);
+          filterPerson(null);
           turn(Math.ceil(Number(key) / 80));
           requestAnimationFrame(() => list.current?.querySelector(`[data-row="${row.id}"]`)?.scrollIntoView({ block: "center" }));
         }
@@ -1524,6 +1613,33 @@
           "section",
           { style: { marginTop: 14 } },
           h(Plan, { rows, t, jump, meeting, local }),
+          !busy && h(Compare, { meeting, meetings, local, rows, jump, cn }),
+          h(
+            "details",
+            null,
+            h("summary", null, cn ? "发言参与 · 手动标注" : "Participation · manual labels"),
+            h("small", null, cn ? "输入代号后在下方逐条标注。按转写条数统计，不代表发言时长。仅当前面板有效，不导出或共享。" : "Enter a label then tag lines below. Counts are segments, not speaking time. Panel only; not exported or shared."),
+            h(
+              "div",
+              { className: "friday-row" },
+              h("input", { value: alias, maxLength: 24, placeholder: cn ? "例如 嘉宾甲" : "Guest A", onChange: (e) => typeAlias(e.target.value.replace(/[\u202a-\u202e\u2066-\u2069]/g, "")) }),
+              button(cn ? "结束标注" : "Done tagging", () => typeAlias(""))
+            ),
+            groups.map((g) => h(
+              "div",
+              { key: g.alias, className: "friday-row" },
+              button(`${g.alias || (cn ? "未标注" : "Unassigned")} · ${g.count}`, () => {
+                filterPerson(g.alias);
+                turn(null);
+              }),
+              button(`#${g.last.id} ${clock(g.last.atMs)}`, () => jump(g.last.id), false, "friday-cite"),
+              g.alias && button(cn ? "用此代号" : "Reuse", () => typeAlias(g.alias))
+            ))
+          ),
+          person !== null && button(`${person || (cn ? "未标注" : "Unassigned")} ×`, () => {
+            filterPerson(null);
+            turn(null);
+          }),
           pinned && meeting.saved && meeting.granted && h(Strategy, { meeting, local, t, act, busy, jump }),
           h(
             "div",
@@ -1623,7 +1739,9 @@
               "small",
               null,
               h("span", null, `#${row.id} · `, h("time", null, clock(row.atMs)), " · ", row.speaker),
-              button(marks.has(row.id) ? `★ ${t("unmark")}` : `☆ ${t("mark")}`, () => act({ action: "bookmark", id, rowId: row.id }), busy, "friday-cite")
+              button(marks.has(row.id) ? `★ ${t("unmark")}` : `☆ ${t("mark")}`, () => act({ action: "bookmark", id, rowId: row.id }), busy, "friday-cite"),
+              labels.has(row.id) && button(labels.get(row.id) + " ×", () => tag(row.id, "")),
+              alias.trim() && alias.trim() !== labels.get(row.id) && button("+ " + alias.trim(), () => tag(row.id, alias.trim()))
             ),
             row.text
           )) : !loading && h("article", null, h("small", null, t(rows.length ? "noMatch" : inProgress(meeting) ? "waiting" : "emptyLocal")))),
@@ -1816,7 +1934,7 @@
             h(LocalSaving, { key: `saving-${meeting.id}-${meeting.saved}`, meeting, t, act, busy: busy || error }),
             meeting.sessionId && (pinned || meeting.granted) && h(AgentAccess, { key: `access-${meeting.id}`, meeting, act, busy, error, t }),
             meeting.granted && h(HistoryAccess, { key: `history-${meeting.id}`, meeting, meetings, act, busy, error, t, pinned }),
-            h(Transcript, { key: meeting.id, meeting, local, t, act, busy: busy || error, revision, pinned })
+            h(Transcript, { key: meeting.id, meeting, meetings, local, t, act, busy: busy || error, revision, pinned })
           ) : pinned ? h("p", { role: "status" }, t(syncing ? "loading" : "missingMeeting")) : h(
             React.Fragment,
             null,

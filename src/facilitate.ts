@@ -1,5 +1,14 @@
 import {parseAgenda} from '../vendor/live-meeting/agenda.mjs';
 type Row={id:string;text:string;atMs:number};
+export function participation(rows:readonly Row[],labels:ReadonlyMap<string,string>){
+  const groups=new Map<string,{count:number;last:Row}>();
+  for(const row of rows){
+    const alias=labels.get(row.id)??'';
+    const old=groups.get(alias);
+    groups.set(alias,{count:(old?.count??0)+1,last:old&&old.last.atMs>row.atMs?old.last:row});
+  }
+  return Array.from(groups,([alias,group])=>({alias,...group}));
+}
 const concepts=[['读研','研究生','考研','读硕士'],['就业','求职','找工作','招聘'],['项目经验','实践机会','工程实践','项目经历'],['人工智能','大模型','ai'],['芯片验证','硬件验证','芯片测试'],['本科生','大学生','本科阶段']];
 const norm=(s:string)=>s.normalize('NFKC').toLowerCase();
 const contains=(s:string,k:string)=>k==='ai'?/(?:^|[^a-z0-9])ai(?![a-z0-9])/.test(s):s.includes(k);

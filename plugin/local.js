@@ -617,6 +617,15 @@ function companion(deps) {
       m.shared = new Set(other.marks);
       return {};
     }
+    if (action === "compareMarked") {
+      exact("id", "historyId", "term", "version");
+      const other = typeof args.historyId === "string" ? entries.get(args.historyId) : void 0;
+      const term = args.term;
+      if (!other || other === m || !other.saved || !other.endedAt || !other.marks.size || args.version !== (other.markVersion ?? 0) || typeof term !== "string" || !term.trim() || term.length > 80) reject();
+      const marked = other.rows.filter((r) => other.marks.has(r.id));
+      const { hits, count } = coverage(marked, term);
+      return { total: marked.length, count, items: hits.map((r) => ({ id: r.id, atMs: r.atMs, text: r.text.slice(0, 500), truncated: r.text.length > 500 })) };
+    }
     if (action === "review") {
       exact("id");
       const from = Math.max(0, m.rows.length - 200);
@@ -642,6 +651,7 @@ function companion(deps) {
       exact("id", "rowId");
       if (typeof rowId !== "string" || m.rows[Number(rowId) - 1]?.id !== rowId) reject();
       if (!m.marks.delete(rowId)) m.marks.add(rowId);
+      m.markVersion = (m.markVersion ?? 0) + 1;
       if (!m.marks.has(rowId)) {
         for (const entry of entries.values()) if (entry.historyId === id) {
           entry.shared?.delete(rowId);

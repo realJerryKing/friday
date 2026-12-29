@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {allocation,evidenceHits,planTopics,coverage} from '../src/facilitate.ts';
+import {allocation,evidenceHits,planTopics,coverage,participation} from '../src/facilitate.ts';
+test('panel labels separate unknown turns and keep latest timestamp without mutating rows',()=>{
+  const rows=[900,100,300].map((atMs,i)=>Object.freeze({atMs,id:String(i+1),text:'测试'}));
+  const labels=new Map([['1','甲'],['2','甲'],['9','乙']]);
+  assert.deepEqual(participation(rows,labels),[{alias:'甲',count:2,last:rows[0]},{alias:'',count:1,last:rows[2]}]);
+  assert.equal(participation(rows,new Map())[0].count,3);
+});
 test('related concepts, negation, English boundaries and late cues',()=>{
   const rows=['没有讨论考研','如何读硕士？','读研','研究生','考研','我不同意考研','email'].map((text,i)=>({text,atMs:i,id:String(i)}));
   const r=coverage(rows,'读研');assert.equal(r.count,5);assert.equal(r.stage,'dispute');assert.equal(r.hits.at(-1)?.id,'5');

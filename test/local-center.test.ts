@@ -116,6 +116,21 @@ test('restart preserves only opted-in rows, marks, binding and usage, never acce
   g.dispose();assert.equal(disk.size,0);
 });
 
+test('local comparison sees only current archive stars and never grants agent access',async t=>{
+  const f=fixture({load:()=>[],save(){},remove(){}});t.after(f.dispose);
+  const {id}=await f.act('rehearse',{title:'历史',mic:false});
+  f.workers[0].event(speech('考研如何选择？'));f.workers[0].event(speech('读研未标注'));f.workers[0].exit();
+  const b=await f.act('rehearse',{title:'当前',mic:false});
+  const compare=(version:number)=>f.act('compareMarked',{id:b.id,historyId:id,term:'读研',version});
+  await f.act('bookmark',{id,rowId:'1'});await assert.rejects(compare(1));
+  await f.act('persist',{id,enabled:true});const result=await compare(1);
+  assert.equal(result.count,1);assert.equal(result.items[0].text,'考研如何选择？');
+  assert.ok((await f.status()).every(m=>!m.granted&&!m.sharedCount&&!m.reads));
+  await f.act('bookmark',{id,rowId:'2'});await f.act('bookmark',{id,rowId:'1'});
+  await assert.rejects(compare(1));assert.equal((await compare(3)).items[0].id,'2');
+  await f.act('persist',{id,enabled:false});await assert.rejects(compare(3));
+});
+
 test('sharing is constrained to an explicit snapshot of starred lines, not future marks or other sessions',async()=>{
   const f=fixture({load:()=>[],save(){},remove(){}}),signal=new AbortController().signal;
   const {id}=await f.act('rehearse',{title:'历史',mic:false});
