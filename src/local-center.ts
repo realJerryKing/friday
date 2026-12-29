@@ -132,7 +132,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
         const b=active(entry);
         const {rows,marks,epochs,target,worker,levels,shared,plan,brief,actions,...info}=entry;
         return {...info,openTasks:actions?.filter(a=>a.kind==='task'&&!a.done).length??0,briefState:b?.card?b.card.feedback??'ready':b?.packet?'read':b?'waiting':'',
-          levels:{...levels},markCount:marks.size,sharedCount:shared?.size??0,count:rows.length};
+          levels:{...levels},markCount:marks.size,sharedCount:shared?.size??0,count:rows.length,afterPause:epochs.at(-1)??0};
       }).reverse()};
     }
     if(action==='sources'){

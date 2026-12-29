@@ -33,6 +33,44 @@ export function participation(rows:readonly Row[],labels:ReadonlyMap<string,stri
 const concepts=[['读研','研究生','考研','读硕士'],['就业','求职','找工作','招聘'],['项目经验','实践机会','工程实践','项目经历'],['人工智能','大模型','ai'],['芯片验证','硬件验证','芯片测试'],['本科生','大学生','本科阶段']];
 const norm=(s:string)=>s.normalize('NFKC').toLowerCase();
 const contains=(s:string,k:string)=>k==='ai'?/(?:^|[^a-z0-9])ai(?![a-z0-9])/.test(s):s.includes(k);
+type Clue={kind:'premise'|'repeat'|'branch';refs:Row[]};
+export function discussionClues(rows:readonly Row[],term:string,afterPause:number){
+  const key=norm(term.trim());
+  const clues:Clue[]=[];
+  if(!key||!Number.isSafeInteger(afterPause)||afterPause<0)return clues;
+  const terms=[key,...concepts.filter(g=>g.some(k=>contains(key,k))).flat()];
+  const questions=new Map<string,Row>();
+  const positions=new Map<number,{condition:string;row:Row;target:string}>();
+  let pair:Row[]|undefined,repeat:Row[]|undefined,branch:Row|undefined;
+  for(const row of rows.slice(-80)){
+    if(!(Number(row.id)>afterPause))continue;
+    const s=norm(row.text.trim());
+    if(!terms.some(k=>contains(s,k))){
+      if(/^(?:另外|顺便|题外话|另一个话题|建议另开一场|下次可以讨论)[, :、]?.{4}/u.test(s))branch=row;
+      continue;
+    }
+    if(/[?]|如何|能否|为什么|怎么办|怎么做|吗$/.test(s)){
+      const q=s.replace(/^(?:我再问一下|再问一次|请问|那么|所以)[, ]?/,'').replace(/[\p{P}\s]/gu,'');
+      if(q.length<4)continue;
+      const prior=questions.get(q);
+      if(prior)repeat=[prior,row];
+      questions.set(q,row);continue;
+    }
+    const match=/^(?:如果|假如|对于|针对|当|在)([^,。;]{2,36})[, ]\s*(?:我|我们)?(不建议|反对|不支持|支持|建议|赞成)(.{2,})$/u.exec(s);
+    if(!match)continue;
+    const [,condition,verb,subject]=match;
+    const stance=/^(?:不|反对)/.test(verb)?-1:1;
+    const target=subject.replace(/[。!\s]+$/u,'');
+    if(!terms.some(k=>contains(target,k))||/[;,。]|但是|不过/.test(target))continue;
+    const other=positions.get(-stance);
+    if(other&&other.condition!==condition&&other.target===target)pair=[other.row,row];
+    positions.set(stance,{condition,row,target});
+  }
+  if(pair)clues.push({kind:'premise',refs:pair});
+  if(repeat)clues.push({kind:'repeat',refs:repeat});
+  if(branch)clues.push({kind:'branch',refs:[branch]});
+  return clues;
+}
 export function coverage(rows:readonly Row[],term:string){
   const key=norm(term.trim());
   const groups=concepts.filter(group=>group.some(k=>contains(key,k)));

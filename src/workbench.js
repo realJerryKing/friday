@@ -1,5 +1,5 @@
 import {review as preview} from './import-review.ts'
-import {planTopics,coverage,allocation,participation,candidates,nextCue} from './facilitate.ts'
+import {planTopics,coverage,allocation,participation,candidates,nextCue,discussionClues} from './facilitate.ts'
 window.__ModuleLoader__.load({
   id: '@realjerryking/friday',
   factory(require) {
@@ -428,6 +428,16 @@ window.__ModuleLoader__.load({
             h('strong',null,`${tr('星标问题','Starred questions')} · ${old.questions.length}/${old.total}`),
             old.questions.map(q=>h('p',{key:q.rowId},`★ #${q.rowId} · ${q.text}`)))))
     }
+    function DiscussionClues({rows,term,afterPause,minutes,cn,jump}){
+      const clues=React.useMemo(()=>discussionClues(rows,term,afterPause),[rows,term,afterPause])
+      if(!clues.length)return null
+      const prompts=cn?{premise:'立场措辞相反，但条件不同。如果换成同一前提，各自还会这样选择吗？',repeat:'问题重复出现。已有回答具体解释了哪一步？还缺什么证据？',branch:'发现转题措辞。这个话题值得另开一场，还是直接影响当前决定？'}:
+        {premise:'Different conditions: would the positions change under the same assumption?',repeat:'Repeated question: what has been answered and what evidence is missing?',branch:'Possible tangent: schedule separately or address now?'}
+      return h('article',null,h('strong',null,cn?'讨论线索 · ':'Discussion clues · ',term),
+        h('small',null,cn?'首个未完成议题 · 暂停后最近 80 条中文措辞，不判定说话人或是否解决。':'First open topic · last 80 lines since pause, Chinese wording only. No speaker or resolution inferred.'),
+        clues.map(({kind,refs})=>h('div',{key:kind},h('p',null,minutes!==null&&minutes<=2?(cn?'收尾后再核对：':'Review after closing: '):'',prompts[kind]),
+          refs.map(r=>h('div',{key:r.id},button(`#${r.id} ${clock(r.atMs)}`,()=>jump(r.id),false,'friday-cite'),r.text.slice(0,160))))))
+    }
     function Plan({rows,t,jump,meeting,local,meetings,groups,busy}){
       const cn=t('title')==='会议中心', [goal,setGoal]=useState(''),[topics,set]=useState([]),[failed,fail]=useState(false),[pending,wait]=useState(false)
       const [open,show]=useState(false)
@@ -447,6 +457,7 @@ window.__ModuleLoader__.load({
       }
       const elapsed=React.useMemo(()=>rows.reduce((n,r)=>Math.max(n,r.endMs??r.atMs),0),[rows])
       const {left,shares}=allocation(topics.map(x=>x.budget),topics.map(x=>x.done),elapsed)
+      const focus=topics.find(x=>!x.done&&x.title.trim())
       function update(i,change){set(old=>old.map((x,j)=>i===j?{...x,...change}:x))}
       async function load(e){
         const f=e.target.files[0];if(!f)return
@@ -462,6 +473,7 @@ window.__ModuleLoader__.load({
         failed&&h(Alert,{message:cn?'日程需为 CSV、JSON 或文本，最多 40 项、64 KiB。':'Use CSV, JSON or text, ≤40 entries and 64 KiB.'}),
         !!topics.length&&h('strong',null,`${topics.filter(x=>x.done).length}/${topics.length} · ${cn?'预计剩余':'Remaining'} ${left} min`),
         open&&meeting&&!busy&&h(FollowUp,{meeting,meetings,local,groups,minutes:topics.some(x=>x.budget)?left:null,goal,cn}),
+        open&&meeting&&focus&&h(DiscussionClues,{rows,term:focus.keyword??focus.title,afterPause:meeting.afterPause,minutes:topics.some(x=>x.budget)?left:null,cn,jump}),
         open&&topics.map((x,i)=>h(Topic,{key:i,x,i,rows,update,jump,cn,goal,share:shares[i],remove:()=>set(topics.filter((_,j)=>i!==j))})))
     }
     function Topic({x,i,rows,update,jump,cn,goal,share,remove}){

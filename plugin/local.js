@@ -418,7 +418,8 @@ function companion(deps) {
           levels: { ...levels },
           markCount: marks.size,
           sharedCount: shared?.size ?? 0,
-          count: rows.length
+          count: rows.length,
+          afterPause: epochs.at(-1) ?? 0
         };
       }).reverse() };
     }
