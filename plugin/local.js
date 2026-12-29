@@ -261,10 +261,11 @@ function responseTrail(term) {
   }
   return { push, view };
 }
-function intervention(plan) {
+function intervention(plan, startedAt) {
   const focus = plan?.topics.find((t) => !t.done && t.title.trim());
   const term = focus?.keyword?.trim() || focus?.title.trim();
   const minutes2 = plan?.topics.reduce((sum, t) => sum + t.budget, 0) ?? 0;
+  const cutoff = minutes2 > 0 ? (minutes2 - 2) * 6e4 : Infinity;
   const goal = plan?.goal ?? "";
   const angles = [["criteria", /评价机制|评价偏差|筛选标准|招聘公平/], ["partnership", /校企合作|产教融合/], ["practice", /学习方向|培养能力|学生成长/]].filter(([, pattern2]) => pattern2.test(goal));
   let elapsed = 0;
@@ -282,7 +283,8 @@ function intervention(plan) {
   function push(row, now) {
     current(now);
     elapsed = Math.max(elapsed, row.atMs);
-    if (plan?.topics.length && !term || minutes2 > 0 && elapsed >= (minutes2 - 2) * 6e4) return clear();
+    const remaining = cutoff - Math.max(elapsed, startedAt === void 0 ? 0 : now - startedAt);
+    if (plan?.topics.length && !term || remaining <= 0) return clear();
     const raw = row.text.trim();
     if (/更正|撤回|说错|收回|纠正|改口|作废|不算数|刚才.{0,10}有误|已经回答|解释一下|换个话题|下一题|下一个议题|分别是|两个阶段|不同阶段|我明白了|这个问题(?:已经)?解决了|这回答了我的问题|我的问题已经得到解答|并不矛盾|区别在于|我补充|因为/.test(raw)) return clear();
     const s = raw.replace(/^(?:回到刚才的问题|回到刚才|回到前面的问题|接着刚才的话题|再回到这个问题)[，,：: ]+/u, "");
@@ -312,7 +314,7 @@ function intervention(plan) {
           }
         }
       }
-      cue = { kind, ids, expires: now + 45e3, ...inferred ? { inferred: true } : {} };
+      cue = { kind, ids, expires: now + Math.min(45e3, remaining), ...inferred ? { inferred: true } : {} };
       last = now;
       recent = [];
       anchors.clear();
@@ -774,7 +776,7 @@ function companion(deps) {
             }
           }
           if (m2.state === "streaming") {
-            const coach = prompts.get(m2) ?? intervention(m2.plan);
+            const coach = prompts.get(m2) ?? intervention(m2.plan, m2.startedAt);
             prompts.set(m2, coach);
             coach.push(row, Date.now());
           }

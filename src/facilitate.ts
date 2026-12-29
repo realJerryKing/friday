@@ -46,11 +46,12 @@ function responseTrail(term?:string){
   return {push,view};
 }
 // Single private prompt, keyed by source lines. No transcript in the output.
-export function intervention(plan?:{goal:string;topics:{title:string;keyword?:string;done?:boolean;budget:number}[]}){
+export function intervention(plan?:{goal:string;topics:{title:string;keyword?:string;done?:boolean;budget:number}[]},startedAt?:number){
   type Cue={kind:'stages'|'premise'|'repeat'|'basis'|'contrast'|'criteria'|'partnership'|'practice';ids:string[];expires:number;inferred?:boolean};
   const focus=plan?.topics.find(t=>!t.done&&t.title.trim());
   const term=focus?.keyword?.trim()||focus?.title.trim();
   const minutes=plan?.topics.reduce((sum,t)=>sum+t.budget,0)??0;
+  const cutoff=minutes>0?(minutes-2)*60000:Infinity;
   const goal=plan?.goal??'';
   const angles=([['criteria',/评价机制|评价偏差|筛选标准|招聘公平/],['partnership',/校企合作|产教融合/],['practice',/学习方向|培养能力|学生成长/]] as const).filter(([,pattern])=>pattern.test(goal));
   let elapsed=0;
@@ -64,8 +65,10 @@ export function intervention(plan?:{goal:string;topics:{title:string;keyword?:st
   }
   function push(row:Row,now:number){
     current(now);
+    // Media can run ahead in rehearsal or lag behind a quiet room. Respect both clocks.
     elapsed=Math.max(elapsed,row.atMs);
-    if((plan?.topics.length&&!term)||(minutes>0&&elapsed>=(minutes-2)*60000))return clear();
+    const remaining=cutoff-Math.max(elapsed,startedAt===undefined?0:now-startedAt);
+    if((plan?.topics.length&&!term)||remaining<=0)return clear();
     const raw=row.text.trim();
     if(/更正|撤回|说错|收回|纠正|改口|作废|不算数|刚才.{0,10}有误|已经回答|解释一下|换个话题|下一题|下一个议题|分别是|两个阶段|不同阶段|我明白了|这个问题(?:已经)?解决了|这回答了我的问题|我的问题已经得到解答|并不矛盾|区别在于|我补充|因为/.test(raw))return clear();
     const s=raw.replace(/^(?:回到刚才的问题|回到刚才|回到前面的问题|接着刚才的话题|再回到这个问题)[，,：: ]+/u,'');
@@ -96,7 +99,7 @@ export function intervention(plan?:{goal:string;topics:{title:string;keyword?:st
           }
         }
       }
-      cue={kind,ids,expires:now+45000,...(inferred?{inferred:true}:{})};last=now;recent=[];anchors.clear();
+      cue={kind,ids,expires:now+Math.min(45000,remaining),...(inferred?{inferred:true}:{})};last=now;recent=[];anchors.clear();
     }
     const hiring=/(招聘|招人|录用|面试).{0,16}(看重|主要看|更看|优先看|重视).{0,8}(项目|作品)/;
     const screening=/(初筛|筛简历|简历筛选).{0,12}(看重|优先|先看|主要看|考虑).{0,8}(院校|学校|学历)/;

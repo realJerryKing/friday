@@ -227,7 +227,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
             }
           }
           if(m.state==='streaming'){
-            const coach=prompts.get(m)??intervention(m.plan);prompts.set(m,coach);coach.push(row,Date.now());
+            const coach=prompts.get(m)??intervention(m.plan,m.startedAt);prompts.set(m,coach);coach.push(row,Date.now());
           }
           schedule(m);
         }else if(e.kind==='recovery'&&typeof e.notice==='string')m.notice=e.notice;

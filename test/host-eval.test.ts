@@ -9,7 +9,16 @@ type Scene=[string,...Step[]];
 const card=(kind:string,...ids:number[])=>({kind,ids:ids.map(String)});
 const q='读研值得吗？',again='值不值得读硕士？',job='求职如何准备？';
 const hire='录用主要看项目经验',screen='初筛优先考虑院校';
+const plans={
+  hiring:{goal:'评价机制',topics:[{title:'招聘',budget:5}]},
+  next:{goal:'评价机制',topics:[{title:'招聘',budget:3,done:true},{title:'读研',budget:2}]},
+  closed:{goal:'评价机制',topics:[{title:'招聘',budget:5,done:true}]},
+};
 const contract:Scene[]=[
+  ['quiet-close',['@plan:hiring'],['@177000'],[hire],[screen,card('criteria',1,2)],['@999',card('criteria',1,2)],['@1']],
+  ['delayed-close',['@plan:hiring'],['@178000'],[hire],['@1000'],['@late-screen']],
+  ['refocus',['@plan:hiring'],[hire],[screen,card('criteria',1,2)],['@plan:next'],[hire],[screen],[q],[again,card('repeat',5,6)],['更正，刚才说错了']],
+  ['complete',['@plan:hiring'],[hire],[screen,card('criteria',1,2)],['@plan:closed'],[hire],[screen]],
   ['interleaved',[q],[job],['我建议考研'],['我认为求职要提前'],[again,card('basis',1,3,5)],['我补充一个例子']],
   ['dispute',[q],['我建议读研'],['我不同意读研'],[again,card('contrast',1,2,3,4)],['撤回刚才的判断']],
   ['dismiss',[hire],[screen,card('stages',1,2)],['@dismiss'],[q],[again]],
@@ -78,6 +87,7 @@ for(const [suite,scenes] of [['contract',contract],['probes',probes]] as const){
       type Deps=Parameters<typeof companion>[0];
       let emit!:Parameters<Deps['launch']>[1],exit!:()=>void;
       const center=companion({
+        store:{load:()=>[],save(){},remove(){}},
         preflight:()=>({offlineRehearsalReady:true,hints:[]} as ReturnType<Deps['preflight']>),
         listSources:async()=>{throw Error('Unexpected device access');},
         launch(_,event,done){emit=event;exit=done;return {send(){},dispose(){}};}
@@ -86,10 +96,14 @@ for(const [suite,scenes] of [['contract',contract],['probes',probes]] as const){
       try{
         const {id}=await act('rehearse',{title:'合成',mic:false});
         emit({kind:'state',state:'streaming'});
-        let previous:Card|undefined,actual:Card|undefined;
+        let previous:Card|undefined,actual:Card|undefined,version=0;
         const start=Date.now();
         for(const [i,[input,expected]] of steps.entries()){
-          if(input==='@dismiss')await act('dismissPrompt',{id,through:actual?.ids.at(-1)});
+          if(input.startsWith('@plan:')){
+            if(!version)await act('persist',{id,enabled:true});
+            await act('savePlan',{id,plan:{...plans[input.slice(6) as keyof typeof plans],version:++version}});
+          }else if(input==='@late-screen')emit({kind:'upsert',row:{text:screen,speaker:'应用音频',atMs:179999}});
+          else if(input==='@dismiss')await act('dismissPrompt',{id,through:actual?.ids.at(-1)});
           else if(input==='@end')exit();
           else if(input==='@pause'||input==='@resume')emit({kind:'state',state:input==='@pause'?'paused':'streaming'});
           else if(input.startsWith('@'))t.mock.timers.tick(Number(input.slice(1)));
