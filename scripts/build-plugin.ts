@@ -32,3 +32,13 @@ const hostFile=new URL('../plugin/local.js',import.meta.url);
 if(process.argv.includes('--check')){
   if((await readFile(hostFile,'utf8')).replaceAll('\r\n','\n')!==local.outputFiles[0].text)throw Error('Stale local host');
 }else await writeFile(hostFile,local.outputFiles[0].text);
+
+const client=await build({absWorkingDir:root,entryPoints:['src/workbench.js'],bundle:true,
+  format:'iife',platform:'browser',target:'es2023',write:false,charset:'utf8',
+  banner:{js:'// Generated from src/workbench.js. Agenda parser: see docs/live-meeting-LICENSE.txt'}});
+for(const [path,body] of [['client.js',client.outputFiles[0].text],['docs/live-meeting-LICENSE.txt',await readFile(new URL('../vendor/live-meeting/LICENSE',import.meta.url),'utf8')]]){
+  const dest=new URL('../plugin/'+path,import.meta.url);
+  if(process.argv.includes('--check')){
+    if((await readFile(dest,'utf8')).replaceAll('\r\n','\n')!==body.replaceAll('\r\n','\n'))throw Error('Stale '+path);
+  }else await writeFile(dest,body);
+}

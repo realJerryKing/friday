@@ -1,0 +1,746 @@
+import {review as preview} from './import-review.ts'
+import {planTopics,evidenceHits,allocation} from './facilitate.ts'
+window.__ModuleLoader__.load({
+  id: '@realjerryking/friday',
+  factory(require) {
+    const React = require('react')
+    const { createElement: h, useState, useRef, useEffect } = React
+    const ns = 'friday.rehearsal'
+    const kind = 'friday-meeting'
+    async function openMeeting(ctx, local, meeting, signal) {
+      const sessionId = meeting.sessionId || await ctx.sessions.create({})
+      if (!meeting.sessionId) {
+        await local.call({action:'bind', id:meeting.id, sessionId}, AbortSignal.timeout(8000))
+        local.pendingNames.add(sessionId)
+        await local.run()
+      }
+      await ctx.sessions.using(sessionId, {source:'controllerOperation'}, async ref => {
+        const {session} = await ref.ready
+        if (local.pendingNames.has(sessionId)) {
+          const result = await session.rename(meeting.title.trim())
+          if (!result.ok) throw Error()
+          local.pendingNames.delete(sessionId)
+        }
+        if (signal.aborted) return
+        const release = await ctx.sidebarRight.retain(sessionId, AbortSignal.any([signal, AbortSignal.timeout(10000)]))
+        try {
+          if (signal.aborted) return
+          if (!ctx.sidebarRight.openTabIn(sessionId, kind, {destination:'sidebar'})) throw Error()
+          ctx.uiWorkspace.openSession(sessionId)
+        } finally { release() }
+      })
+    }
+    function createStore(ctx, local = false) {
+      let snapshot = { meetings: [], busy: true, error: false }
+      let timer, pending, closed = false
+      const listeners = new Set()
+      function publish(next) {
+        snapshot = next
+        for (const fn of listeners) fn()
+      }
+      async function call(args, signal) {
+        const result = await ctx.connection.rpc.call('/friday', local ? 'local' : 'rehearsal', args, signal)
+        if (!result.ok) throw new Error(result.error?.message || '')
+        return result.value
+      }
+      let watching = 0
+      async function run(action = 'status', id) {
+        if (closed || (pending && snapshot.busy)) return
+        clearTimeout(timer)
+        pending?.abort()
+        const request = pending = new AbortController()
+        const timeout = setTimeout(() => request.abort(), 8000)
+        if (action !== 'status') publish({ ...snapshot, busy: true })
+        try {
+          const result = await call(id ? { action, id } : { action }, request.signal)
+          if (closed || request !== pending) return
+          if (!Array.isArray(result?.meetings)) throw Error()
+          publish({ meetings: result.meetings, archiveError:!!result.archiveError, busy: false, error: false })
+        } catch {
+          if (!closed && request === pending) publish({ ...snapshot, busy: false, error: true })
+        } finally {
+          clearTimeout(timeout)
+          if (!closed && request === pending) {
+            pending = null
+            const next = local ? !watching ? [] : snapshot.meetings.some(inProgress) ? [500] : snapshot.meetings.some(m=>m.granted) ? [2000] : [] :
+              snapshot.meetings.flatMap(m => m.state === 'running' ? [m.nextMs + 50] : [])
+            timer = setTimeout(run, snapshot.error ? 10000 : Math.min(4000, ...next))
+          }
+        }
+      }
+      ctx.effect(() => {
+        run()
+        return () => { closed = true; clearTimeout(timer); pending?.abort(); listeners.clear() }
+      })
+      return { run, call, watch(value) { watching += value ? 1 : -1; if (value) run() },
+        getSnapshot: () => snapshot, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) } }
+    }
+    function inProgress(m) { return !['ended', 'interrupted'].includes(m.state) }
+
+    const zh = {
+      archiveError:'本机归档不可用，当前仅使用内存。请备份并检查配置目录 data/friday 的文件与权限。',
+      shareTitle:'跨场记忆 · 仅分享标星原文',shareHint:'选择一场已保存的历史会议，仅允许当前对话读取其此刻已标星的内容。摘录可能发送给模型并留在聊天中。请先确认分享许可。',shareNow:'确认分享标星',unshare:'撤回历史分享',chooseHistory:'选择历史会议',sharedFrom:'已分享历史标记',
+      historySearch:'按标题筛选历史会议', noHistory:'没有匹配的历史会议。',
+      saved:'本机保存已开启', unsaved:'本机保存已关闭', restored:'从本机恢复', saveError:'本机保存失败，副本可能不完整。请及时导出转写。',
+      saveOn:'开启本机保存', saveOff:'关闭并删除本机副本', confirmSave:'确认开启', confirmErase:'确认关闭并删除副本',
+      saveHint:'本场已有和后续的转写、标记、会议标题及会话绑定将以明文保存在本机，不保存音频。退出时可能丢失最后几句。',
+      eraseHint:'关闭后将删除本场已保存的本机副本，内存中的会议记录仍保留。此操作不会删除对话或已导出的文件。',
+      minutes:'结构化线索', generate:'生成线索', regenerate:'重新生成', generating:'正在提取线索…', noClues:'未找到相关线索。',
+      minutesHint:'根据生成时的转写提取，仅供复核，并非定论。点击编号查看原文。', decision:'决定', task:'待办', dispute:'分歧', question:'疑问',
+      citations:'最近引用',jumpId:'发言编号',jump:'定位',invalidId:'未找到此编号，请核对已同步的发言。',
+      grant:'允许本对话读取',revoke:'撤销授权',approved:'已授权',denied:'未授权',usage:'读取次数',characters:'摘录字符（非 Token）',
+      disclosure:'允许当前对话的 Agent 按需读取本场转写（含后续发言）。摘录可能发送给所选模型并保留在聊天记录中。撤销只阻止新的读取。请确认已有分享许可。',
+      chatFailed:'会议仍可在此管理。对话未能打开，请刷新并重试，不要重复启动采集。', autoChat:'开始后将用会议名称创建独立对话。转写不会自动发给 Agent。',
+      missingMeeting:'此对话没有可用的会议记录。记录可能已移除或服务已重启。', meetingChat:'打开会议对话',
+      privateNote:'关闭此页不停止会议，也不撤销授权。已读取的摘录可能保留在对话中。',
+      sampleProgress:'样本读取进度', level:'实时音量', activeSession:'音频会话活跃', sourceHelp:'先打开会议客户端，再刷新应用列表。优先选音频会话活跃的应用。应用选项包含其子进程，不区分同一应用内的会议或通知。',
+      brand: 'Friday', title: '会议中心', entry: 'Friday · 会议中心', back: '返回对话', open: '进入工作台',
+      privacy: '仅回放合成文本，不录音、不连接真实会议。', live: '演练中', lines: '发言', links: '线索',
+      idle: '未开始', running: '演练中', paused: '已暂停', ended: '已结束',
+      start: '开始演练', restart: '重新演练', pause: '暂停', resume: '继续', stop: '结束', latest: '回到最新',
+      status: '刷新', loading: '正在同步', failed: '无法同步 Friday，请刷新重试。', stale: '同步中断，显示上次结果。请刷新重试。',
+      transcript: '发言原文', notes: '问题与回应线索', cite: '查看原文', reviewHint:'最近 200 条中的疑问与相关发言，仅按关键词关联，不代表已解决。',
+      empty: '开始演练后，合成发言将按时间出现。', waiting: '等待发言…',
+      hint: '出现关联线索后，点击时间可查看对应发言。', none: '本次演练暂无内容。',
+      recording: '采集', simulation: '演练', local: '本地会议', demo: '文本演练', create: '新增会议', cancel: '取消', name: '会议名称', source: '应用音频', choose: '请选择目标应用', quiet: '当前无声',
+      mic: '麦克风', include: '同时转写我的默认麦克风', taken: '麦克风已由其他会议使用。', sample: '静默样本', trial: '用样本试转写',
+      offline: '只处理离线样本，不采集应用或麦克风。', consent: '我已获得参会者同意，授权本次采集并在本机转写所选应用及其子进程的声音',
+      plusMic: '和我的默认麦克风', capture: '开始本地转写', newHint: '请先自行入会。Friday 不会入会或发言。切换面板不会停止采集。',
+      memory: '转写默认仅保留在内存中。如需跨重启保留，请在会议详情中开启本机保存或手动导出。', limit: '最多同时进行 3 场会议，请先结束一场。',
+      background: '本地会议尚未停止，切换到文本演练不会中止采集。', refreshSources: '刷新应用列表', required: '必填，最多 60 字', sampleMic: '模拟麦克风声道',
+      noMeetings: '暂无会议。新增会议后，可选择应用或试用静默样本。', noSource: '没有可用的应用音频。请先让目标应用播放声音再刷新。',
+      connecting: '连接中', streaming: '转写中', stopping: '正在结束', interrupted: '已中断', stopLocal: '停止', active: '进行中',
+      remove: '删除', confirm: '确认删除', irreversible: '删除此会议、全部转写和标记，以及已保存的本机副本？此操作无法撤销。', mark: '标记', unmark: '取消标记', marked: '只看标记',
+      search: '搜索发言或来源', follow: '跟随最新', older: '上一页', newer: '下一页', noMatch: '没有匹配的发言。', emptyLocal: '没有转写内容。',
+      copy: '复制全部', copied: '已复制全部转写。', download: '导出全部 TXT', sent: '已请求下载，请检查下载列表。', transferError: '操作失败，请检查剪贴板或下载权限。',
+      syncError: '请求未确认，请刷新并核对会议状态。', retry: '重试', disconnected: '同步中断，采集可能仍在继续，请刷新核对。',
+    }
+    const en = {
+      archiveError:'Archive unavailable. Memory only. Back up and inspect data/friday in this profile.',
+      shareTitle:'Cross-meeting memory · starred lines only',shareHint:'Allow this chat to read currently starred lines from one saved meeting. Excerpts may reach the model and remain in chat. Confirm permission to share first.',shareNow:'Confirm sharing',unshare:'Revoke sharing',chooseHistory:'Select a past meeting',sharedFrom:'Shared history',
+      historySearch:'Filter past meetings by title', noHistory:'No matching past meetings.',
+      saved:'Local saving on', unsaved:'Local saving off', restored:'Restored from disk', saveError:'Local save failed. The copy may be incomplete. Export the transcript now.',
+      saveOn:'Enable local saving', saveOff:'Turn off and delete local copy', confirmSave:'Confirm saving', confirmErase:'Confirm and delete local copy',
+      saveHint:'Existing and future transcripts, bookmarks, meeting title and chat binding will be stored in plain text on this device. Audio is not saved. The last few lines may be lost on exit.',
+      eraseHint:'Turning off saving deletes the saved copy on this device. The meeting stays in memory. Chats and exported files are not deleted.',
+      minutes:'Structured clues', generate:'Generate clues', regenerate:'Regenerate', generating:'Finding clues…', noClues:'No clues found.',
+      minutesHint:'Clues reflect the transcript at generation time, not confirmed conclusions. Select a line number to check the source.', decision:'Decision', task:'Task', dispute:'Disagreement', question:'Question',
+      citations:'Recent citations',jumpId:'Line number',jump:'Jump',invalidId:'Line not found. Check synced lines.',
+      grant:'Allow this chat to read',revoke:'Revoke access',approved:'Allowed',denied:'Off',usage:'Reads',characters:'Excerpt characters (not tokens)',
+      disclosure:'Allow this chat’s agent to request excerpts of this meeting, including future speech. Excerpts may reach the selected model and remain in chat history. Revoking only stops new reads. Confirm permission to share first.',
+      chatFailed:'Manage this meeting here. Refresh and retry opening the chat without restarting capture.', autoChat:'A separate chat will use the meeting title. No transcript is sent to the agent automatically.',
+      missingMeeting:'No meeting available for this chat. The record may have been removed or the service restarted.', meetingChat:'Open meeting chat',
+      privateNote:'Closing this tab does not stop the meeting or revoke access. Retrieved excerpts may remain in chat.',
+      sampleProgress:'Sample input progress', level:'Live volume', activeSession:'Active audio session', sourceHelp:'Open the meeting client and refresh. Prefer an active audio session. Child processes and in-app notifications may be included.',
+      recording: 'Live', simulation: 'Demo',
+      reviewHint:'Questions and related remarks in the last 200 lines. Keyword overlap does not imply resolution.',
+      brand: 'Friday', title: 'Meeting center', entry: 'Friday · Meeting center', back: 'Back to chat', open: 'Open workspace',
+      privacy: 'Synthetic text only. No recording or connection to real meetings.', live: 'Playing', lines: 'Lines', links: 'Clues',
+      idle: 'Ready', running: 'Playing', paused: 'Paused', ended: 'Ended',
+      start: 'Start rehearsal', restart: 'Replay', pause: 'Pause', resume: 'Resume', stop: 'End', latest: 'Jump to latest',
+      status: 'Refresh', loading: 'Syncing', failed: 'Could not sync Friday. Refresh to retry.', stale: 'Sync interrupted. Showing the last results. Refresh to retry.',
+      transcript: 'Transcript', notes: 'Questions and possible replies', cite: 'Show source',
+      empty: 'Start the rehearsal to see the sample conversation unfold.', waiting: 'Waiting for speech…',
+      hint: 'When a clue appears, select its timestamp to see the source.', none: 'Nothing to show for this rehearsal.',
+      local: 'Local meetings', demo: 'Text rehearsals', create: 'New meeting', cancel: 'Cancel', name: 'Meeting name', source: 'App audio', choose: 'Choose an app', quiet: 'Silent now',
+      mic: 'Microphone', include: 'Include my default microphone', taken: 'Another meeting is using the microphone.', sample: 'Silent sample', trial: 'Try a sample',
+      offline: 'Uses offline samples only, without app or microphone capture.', consent: 'I have participant consent and authorize local capture and transcription of the selected app and its subprocesses',
+      plusMic: ' and my default microphone', capture: 'Start local transcription', newHint: 'Join the meeting yourself. Friday does not join or speak. Switching panels does not stop capture.',
+      memory: 'Transcripts stay in memory by default. To keep them across restarts, enable local saving in meeting details or export them.', limit: 'Up to 3 concurrent meetings. Stop one first.',
+      background: 'A local meeting is still active. Switching to text rehearsals does not stop capture.', refreshSources: 'Refresh apps', required: 'Required, up to 60 characters', sampleMic: 'Simulate microphone channel',
+      noMeetings: 'No meetings yet. Create one to select an app or try a silent sample.', noSource: 'No audio apps found. Play audio in the target app, then refresh.',
+      connecting: 'Connecting', streaming: 'Transcribing', stopping: 'Stopping', interrupted: 'Interrupted', stopLocal: 'Stop', active: 'In progress',
+      remove: 'Delete', confirm: 'Confirm deletion', irreversible: 'Delete this meeting, transcript, bookmarks and any saved copy on this device? This cannot be undone.', mark: 'Bookmark', unmark: 'Unmark', marked: 'Bookmarks only',
+      search: 'Search speech or source', follow: 'Follow latest', older: 'Previous', newer: 'Next', noMatch: 'No matching speech.', emptyLocal: 'No transcript.',
+      copy: 'Copy all', copied: 'Full transcript copied.', download: 'Export all TXT', sent: 'Download requested. Check your downloads.', transferError: 'Check clipboard or download permissions.',
+      syncError: 'Request not confirmed. Refresh and check meeting status.', retry: 'Retry', disconnected: 'Sync interrupted. Capture may still be running. Refresh to check.',
+    }
+    const css = `
+      .friday-panel { container-type:inline-size; flex:1; width:100%; height:100%; min-height:0; min-width:0; overflow:auto; overscroll-behavior:contain;
+        background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); font-size:14px; line-height:1.6; text-align:left;
+        white-space:normal; overflow-wrap:anywhere; user-select:text; --accent:var(--dsw-alias-brand-primary); --line:var(--dsw-alias-border-l1);
+        --tint:color-mix(in srgb,var(--accent) 10%,transparent) }
+      .friday-panel * { box-sizing:border-box }
+      .friday-panel .friday-inner { margin:auto; max-width:1120px; padding:clamp(16px,4cqw,44px) }
+      .friday-panel header, .friday-panel nav, .friday-panel .friday-row { display:flex; flex-wrap:wrap; align-items:center; gap:10px }
+      .friday-panel header { padding-bottom:15px; border-bottom:1px solid var(--line) }
+      .friday-panel .friday-grow { margin-inline-end:auto }
+      .friday-panel h1 { font-size:23px; line-height:1.35; margin:0; font-weight:600 }
+      .friday-panel nav { margin:24px 0 16px }
+      .friday-panel small, .friday-panel time { color:var(--dsw-alias-label-secondary); font-size:12px }
+      .friday-panel time, .friday-panel button { font-variant-numeric:tabular-nums }
+      .friday-entry, .friday-panel button { display:inline-flex; align-items:center; justify-content:center; gap:6px; cursor:pointer; font:inherit;
+        font-weight:500; color:var(--dsw-alias-label-primary); background:transparent; border:1px solid var(--dsw-alias-border-l1); border-radius:9px; padding:5px 11px }
+      .friday-entry { pointer-events:auto; padding:2px 7px; font-size:12px; border-color:transparent; color:var(--dsw-alias-label-secondary) }
+      .friday-panel .friday-primary, .friday-panel .friday-cite, .friday-panel [data-current] { color:var(--accent); background:var(--tint); border-color:transparent }
+      .friday-panel .friday-cite { font-size:12px; padding:2px 7px; margin:4px 5px 0 0 }
+      .friday-entry:hover, .friday-panel button:enabled:hover { background:var(--dsw-alias-bg-layer-2); border-color:var(--dsw-alias-border-l2) }
+      .friday-panel button:disabled { opacity:.55; cursor:not-allowed }
+      .friday-panel input:not([type=checkbox]), .friday-panel select { background:var(--dsw-alias-bg-base); color:inherit; font:inherit;
+        min-width:0; max-width:100%; padding:6px 10px; border:1px solid var(--dsw-alias-border-l2); border-radius:8px }
+      .friday-panel input, .friday-panel progress { accent-color:var(--accent) }
+      .friday-panel .friday-form { display:grid; gap:14px; margin-top:14px; grid-template-columns:minmax(0,1fr) }
+      .friday-panel .friday-form label:not(:has(input[type=checkbox])) { display:grid; gap:4px }
+      .friday-panel .friday-row > input { flex:1; min-width:min(180px,100%) }
+      .friday-panel .friday-level { display:inline-block; width:110px; height:7px; border-radius:6px; background:var(--dsw-alias-bg-layer-2); overflow:hidden }
+      .friday-panel .friday-level span { display:block; height:100%; background:var(--accent); transition:width .2s }
+      .friday-panel .friday-danger { color:var(--dsw-alias-state-error-primary) }
+      .friday-panel .friday-row + .friday-row { margin-top:12px }
+      .friday-panel [data-state=streaming] { color:var(--dsw-alias-state-success-primary) }
+      .friday-panel [data-state=interrupted] { color:var(--dsw-alias-state-error-primary) }
+      .friday-entry:focus-visible, .friday-panel :focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px }
+      .friday-panel .friday-state { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--dsw-alias-label-secondary) }
+      .friday-panel .friday-state::before { content:''; background:currentColor; width:6px; height:6px; border-radius:50% }
+      .friday-panel [data-state=running] { color:var(--accent) }
+      .friday-panel .friday-cards, .friday-panel .friday-columns { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr)); gap:14px; margin-top:20px }
+      .friday-panel .friday-card, .friday-panel section { min-width:0; padding:18px; border:1px solid var(--line); border-radius:14px; background:var(--dsw-alias-bg-layer-1) }
+      .friday-panel .friday-card { display:flex; flex-direction:column; align-items:stretch; text-align:left; gap:12px }
+      .friday-panel .friday-card strong { flex:1; font-size:17px }
+      .friday-panel .friday-open { display:flex; justify-content:space-between; color:var(--accent); border-top:1px solid var(--line); padding-top:12px; font-size:13px }
+      .friday-panel .friday-columns { grid-template-columns:1.15fr 1fr }
+      .friday-panel .friday-list { height:clamp(230px,calc(100dvh - 330px),780px); overflow:auto; margin-top:12px; border-top:1px solid var(--line) }
+      .friday-panel article { padding:10px; margin:6px 3px; border-radius:9px }
+      .friday-panel article small { display:flex; justify-content:space-between; gap:6px; margin-bottom:4px }
+      .friday-panel .friday-error { color:var(--dsw-alias-state-error-primary); margin-top:12px }
+      @container (max-width:650px) { .friday-panel .friday-columns { grid-template-columns:1fr } .friday-panel .friday-list { height:max(160px,27dvh) } }
+    `
+    function Icon({ size, active }) {
+      return h('svg', { width: size, height: size, viewBox: '0 0 20 20', 'aria-hidden': true },
+        h('path', { d: 'M2 9v2m4-6v10m4-13v16m4-12v8m4-6v4', stroke: active ? 'var(--dsw-alias-brand-primary)' : 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round' }))
+    }
+    function Badge({ store, local, t, wide }) {
+      const demo = React.useSyncExternalStore(store.subscribe, store.getSnapshot)
+      const real = React.useSyncExternalStore(local.subscribe, local.getSnapshot)
+      const live = real.meetings.filter(m => !m.rehearsal && inProgress(m))
+      const paused = live.filter(m => m.state === 'paused').length
+      const capture = live.length - paused
+      const simulated = real.meetings.filter(m => m.rehearsal && inProgress(m)).length + demo.meetings.filter(m => m.state === 'running').length
+      const error = real.error || (!live.length && demo.error)
+      if (!live.length && !simulated && !error) return null
+      const label = error ? t(real.error ? 'disconnected' : 'failed') : capture ? `${t('recording')} ${capture}` : paused ? `${t('paused')} ${paused}` : `${t('simulation')} ${simulated}`
+      const color = error || capture ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-brand-primary)'
+      return h('span', { title: label, 'aria-label': label, role: 'img', style: wide
+        ? { color, fontSize: 12, fontWeight: 600, padding: '0 6px', borderRadius: 9, background: `color-mix(in srgb,${color} 12%,transparent)` }
+        : { display: 'block', background: color, width: 7, height: 7, borderRadius: '50%' } }, wide ? error ? '!' : label : null)
+    }
+    function clock(ms) {
+      const seconds = Math.floor(ms / 1000)
+      return [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':')
+    }
+    function Elapsed({ meeting, error }) {
+      const [delta, setDelta] = useState(0)
+      useEffect(() => {
+        setDelta(0)
+        if (error || meeting.state !== 'running' || !Number.isFinite(meeting.nextMs)) return
+        const since = performance.now()
+        const tick = setInterval(() => setDelta(Math.min(meeting.nextMs, performance.now() - since)), 1000)
+        return () => clearInterval(tick)
+      }, [meeting, error])
+      return h('time', null, clock(meeting.elapsedMs + delta))
+    }
+    function State({ meeting, t }) {
+      return h('span', { className: 'friday-state', 'data-state': meeting.state }, t(meeting.state))
+    }
+    function Workspace({ meeting, store, t, busy, error }) {
+      const [current, setCurrent] = useState(null)
+      const sources = useRef(new Map())
+      const { state, rows, notes } = meeting
+      const active = state === 'running' || state === 'paused'
+      const byId = new Map(rows.map(row => [row.id, row]))
+      useEffect(() => {
+        if (current && !sources.current.has(current)) setCurrent(null)
+        if (!current) {
+          const list = sources.current.get(rows.at(-1)?.id)?.parentElement
+          if (list) list.scrollTop = list.scrollHeight
+        }
+      }, [rows.length, current])
+      function cite(id) {
+        const node = sources.current.get(id)
+        setCurrent(id)
+        node?.focus({ preventScroll: true })
+        node?.scrollIntoView({ block: 'center' })
+      }
+      function control(action, label = action) {
+        return h('button', { type: 'button', disabled: busy || error, className: action === 'stop' ? '' : 'friday-primary', onClick: () => {
+          if (action === 'start') setCurrent(null)
+          store.run(action, meeting.id)
+        } }, t(label))
+      }
+      function column(title, items, empty) {
+        return h('section', null, h('div', { className: 'friday-row' }, h('strong', null, t(title)), h('small', { className: 'friday-grow' }, items.length),
+          title === 'transcript' && current && h('button', { type: 'button', className: 'friday-cite', onClick: () => setCurrent(null) }, t('latest'))),
+          h('div', { className: 'friday-list' }, items.length ? items : h('article', null, h('small', null, t(state === 'ended' ? 'none' : empty)))))
+      }
+      return h(React.Fragment, null,
+        h('nav', null, h('h1', { className: 'friday-grow' }, meeting.title), h(State, { meeting, t }), h(Elapsed, { meeting, error }),
+          active ? control(state === 'running' ? 'pause' : 'resume') : control('start', state === 'ended' ? 'restart' : 'start'), active && control('stop')),
+        h('div', { className: 'friday-columns' },
+          column('transcript', rows.map(row => h('article', { key: row.id, tabIndex: -1,
+            ref: node => { if (node) sources.current.set(row.id, node); else sources.current.delete(row.id) },
+            'data-current': current === row.id ? '' : undefined },
+            h('small', null, row.speaker, h('time', null, clock(row.atMs))), row.text)), state === 'idle' ? 'empty' : 'waiting'),
+          column('notes', notes.map((note, i) => h('article', { key: i }, note.text,
+            h('div', null, note.refs.filter(id => byId.has(id)).map(id => {
+              const row = byId.get(id)
+              const label = `${t('cite')} · ${row.speaker} · ${clock(row.atMs)}`
+              return h('button', { key: id, type: 'button', className: 'friday-cite', title: label, 'aria-label': label,
+                'aria-pressed': current === id, onClick: () => cite(id) }, row.speaker, clock(row.atMs))
+            })))), 'hint')))
+    }
+    function button(text, onClick, disabled = false, className = '') {
+      return h('button', { type: 'button', onClick, disabled, className }, text)
+    }
+    function check(text, checked, change, disabled = false) {
+      return h('label', null, h('input', { type: 'checkbox', checked, disabled, onChange: e => change(e.target.checked) }), ' ', text)
+    }
+    function Alert({ message }) {
+      return message ? h('div', { role: 'alert', className: 'friday-error' }, message) : null
+    }
+    function NewMeeting({ local, t, act, busy, taken, disabled, cancel }) {
+      const [info, setInfo] = useState(null)
+      const [error, setError] = useState('')
+      const [revision, refresh] = useState(0)
+      const [name, setName] = useState('')
+      const [sourceId, choose] = useState('')
+      const [mic, include] = useState(false)
+      const [sampleMic, simulate] = useState(false)
+      const [consent, authorize] = useState(false)
+      useEffect(() => {
+        const req = new AbortController()
+        local.call({ action: 'sources' }, AbortSignal.any([req.signal, AbortSignal.timeout(15000)]))
+          .then(value => { if (!req.signal.aborted) setInfo(value) })
+          .catch(err => { if (!req.signal.aborted) setError(err.message || t('failed')) })
+        return () => req.abort()
+      }, [revision, local, t])
+      useEffect(() => { if (taken) { include(false); authorize(false) } }, [taken])
+      const title = name.trim()
+      const blocked = busy || disabled || !title
+      return h('section', { className: 'friday-form' },
+        h('div', { className: 'friday-row' }, h('strong', { className: 'friday-grow' }, t('create')),
+          button(t('refreshSources'), () => { choose(''); authorize(false); setInfo(null); setError(''); refresh(n => n + 1) }, busy || (!info && !error)),
+          button(t('cancel'), cancel, busy)),
+        h('small', null, t('newHint')),
+        h('label', null, t('name'), h('input', { value: name, required: true, placeholder: t('required'), maxLength: 60, disabled: busy, onChange: e => { setName(e.target.value); authorize(false) } })),
+        !info && !error && h('progress', { 'aria-label': t('loading') }), h(Alert, { message: error }),
+        info && h(React.Fragment, null,
+          info.hints.map((hint, i) => h('small', { key: i }, hint)),
+          h('label', null, t('source'), h('select', { value: sourceId, disabled: busy || !info.ready, onChange: e => { choose(e.target.value); authorize(false) } },
+            h('option', { value: '' }, t('choose')), info.sources.map(s => {
+              const app = ({'feishu.exe':'飞书','lark.exe':'Lark','zoom.exe':'Zoom','wemeetapp.exe':'腾讯会议','tencentmeeting.exe':'腾讯会议','voovmeeting.exe':'VooV Meeting'})[s.name.toLowerCase()]
+              return h('option', { key: s.id, value: s.id }, app ? `${app} (${s.name})` : s.name, ' · ', t(s.active ? 'activeSession' : 'quiet'))
+            }))),
+          h('small',null,t('sourceHelp')),
+          info.ready && !info.sources.length && h('small', null, t('noSource')),
+          check(t('include'), mic, value => { include(value); authorize(false) }, busy || taken), taken && h('small', null, t('taken')),
+          check(t('consent') + (mic ? t('plusMic') : ''), consent, authorize, busy || !sourceId || !info.ready),
+          h('div', { className: 'friday-row' }, button(t('capture'), () => {
+            authorize(false); choose(''); setInfo({ ...info, sources: info.sources.filter(s => s.id !== sourceId) })
+            act({ action: 'start', title, sourceId, mic, consent })
+          }, blocked || !info.ready || !sourceId || !consent || (mic && taken), 'friday-primary')),
+          h('div', { className: 'friday-row', style: { borderTop: '1px solid var(--line)', paddingTop: 14 } },
+            button(t('trial'), () => act({ action: 'rehearse', title, mic: sampleMic }), blocked || !info.rehearsalReady),
+            check(t('sampleMic'), sampleMic, simulate, busy || !info.rehearsalReady),
+            h('small', null, t('offline')))))
+    }
+    function Levels({ meeting, t }) {
+      function channel(key, label) {
+        const value = meeting.state === 'streaming' ? Math.round(100 * Math.min(1, Math.max(0, meeting.levels[key]))) : 0
+        return h('small', { className: 'friday-row' }, label, h('span', { className: 'friday-level', role: 'meter', 'aria-label': label,
+          'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': value }, h('span', { style: { width: `${value}%` } })))
+      }
+      return h('div', { className: 'friday-row' }, t('level'), channel('remote', meeting.rehearsal?t('sample'):t('source')), meeting.mic && channel('mic', meeting.rehearsal?t('sampleMic'):t('mic')))
+    }
+    function LocalSaving({ meeting, t, act, busy }) {
+      const [confirming, confirm] = useState(false)
+      const enabled = !meeting.saved
+      function persist() {
+        confirm(false)
+        act({ action: 'persist', id: meeting.id, enabled })
+      }
+      return h(React.Fragment, null,
+        h(Alert, { message: meeting.saveError && t('saveError') }),
+        h('details', { onToggle: e => { if (!e.currentTarget.open) confirm(false) } },
+          h('summary', null, t(meeting.saved ? 'saved' : 'unsaved'), meeting.restored && ` · ${t('restored')}`),
+          h('small', null, t(enabled ? 'saveHint' : 'eraseHint')),
+          h('div', { className: 'friday-row' }, confirming ? h(React.Fragment, null,
+            button(t('cancel'), () => confirm(false)),
+            button(t(enabled ? 'confirmSave' : 'confirmErase'), persist, busy, enabled ? 'friday-primary' : 'friday-danger')) :
+            button(t(enabled ? 'saveOn' : 'saveOff'), () => confirm(true), busy))))
+    }
+    async function decode(file,max){
+      if(!file || file.size>max)throw Error()
+      return new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer())
+    }
+    function Offline({t}){
+      const cn=t('title')==='会议中心', file=useRef(null)
+      const [allowed,allow]=useState(false),[result,set]=useState(null),[page,turn]=useState(0)
+      const [pending,wait]=useState(false),[failed,fail]=useState(false)
+      async function read(){
+        if(!allowed || pending)return
+        wait(true);fail(false);turn(0);set(null)
+        try{set(preview(await decode(file.current.files[0],16*1024*1024)))}catch{fail(true)}finally{wait(false)}
+      }
+      const clear=()=>{set(null);fail(false);allow(false);file.current.value=''}
+      return h('details',null,h('summary',null,cn?'导入已有转写 · 本地预览':'Import transcript · local preview'),
+        h('small',null,cn?'DSH Meeting JSONL ≤16 MiB。仅当前面板，不保存、不共享。':'DSH Meeting JSONL ≤16 MiB. Panel only, not saved or shared.'),
+        h('input',{type:'file',accept:'.jsonl',disabled:pending,ref:file,onChange:()=>{allow(false);set(null);fail(false)}}),
+        check(cn?'我有权读取这份记录':'Authorized to read this file',allowed,allow,pending),
+        button(cn?'预览':'Preview',read,!allowed||pending),button(cn?'清除':'Clear',clear,pending),
+        failed&&h(Alert,{message:cn?'请检查 JSONL 格式、大小和片段编号。':'Check JSONL format, size and IDs.'}),
+        result&&h(React.Fragment,null,
+          h(Plan,{key:'import',rows:result.rows,t,jump:id=>turn(Math.floor(result.rows.findIndex(r=>r.id===id)/40))}),
+          h('details',null,h('summary',null,t('minutes')),h('small',null,t('minutesHint')),result.draft.map(({kind,citation:c})=>h('article',{key:c.id},t(kind),button('#'+c.id,()=>turn(Math.floor(result.rows.findIndex(r=>r.id===c.id)/40))),c.quote))),
+          button('←',()=>turn(page-1),page===0),` ${page+1} / ${Math.ceil(result.rows.length/40)} `,button('→',()=>turn(page+1),(page+1)*40>=result.rows.length),
+          result.rows.slice(page*40,page*40+40).map(r=>h('article',{key:r.id},`#${r.id} · ${clock(r.atMs)} · ${r.speaker} `,r.text))))
+    }
+    function Plan({rows,t,jump}){
+      const cn=t('title')==='会议中心', [goal,setGoal]=useState(''),[topics,set]=useState([]),[failed,fail]=useState(false),[pending,wait]=useState(false)
+      const [open,show]=useState(false)
+      const elapsed=React.useMemo(()=>rows.reduce((n,r)=>Math.max(n,r.endMs??r.atMs),0),[rows])
+      const {left,shares}=allocation(topics.map(x=>x.budget),topics.map(x=>x.done),elapsed)
+      function update(i,change){set(old=>old.map((x,j)=>i===j?{...x,...change}:x))}
+      async function load(e){
+        const f=e.target.files[0];if(!f)return
+        e.target.value='';wait(true);fail(false)
+        try{set(planTopics(await decode(f,65536),f.name))}catch{fail(true)}finally{wait(false)}
+      }
+      return h('details',{onToggle:e=>{if(e.target===e.currentTarget)show(e.currentTarget.open)}},h('summary',null,cn?'会议目标与动态议程':'Goal & agenda'),
+        h('small',null,cn?'仅当前面板。按末条发言时间估算余量；关键词命中不是完成。上传会替换议题。':'Panel only. Estimates use last speech time. Hits do not imply completion. Upload replaces topics.'),
+        h('div',{className:'friday-row'},h('input',{placeholder:cn?'本场要达成什么？':'Meeting goal',maxLength:300,value:goal,onChange:e=>setGoal(e.target.value)}),
+          h('input',{type:'file',accept:'.csv,.txt,.json',disabled:pending,onChange:load,'aria-label':cn?'导入日程':'Load agenda'}),
+          button(cn?'＋ 议题':'＋ Topic',()=>set([...topics,{title:'',budget:10}]),pending||topics.length>=40)),
+        failed&&h(Alert,{message:cn?'日程需为 CSV、JSON 或文本，最多 40 项、64 KiB。':'Use CSV, JSON or text, ≤40 entries and 64 KiB.'}),
+        !!topics.length&&h('strong',null,`${topics.filter(x=>x.done).length}/${topics.length} · ${cn?'预计剩余':'Remaining'} ${left} min`),
+        open&&topics.map((x,i)=>h(Topic,{key:i,x,i,rows,update,jump,cn,share:shares[i],remove:()=>set(topics.filter((_,j)=>i!==j))})))
+    }
+    function Topic({x,i,rows,update,jump,cn,share,remove}){
+      const term=x.keyword??x.title
+      const hits=React.useMemo(()=>evidenceHits(rows,term),[rows,term])
+      return h('article',null,h('div',{className:'friday-row'},h('input',{value:x.title,maxLength:240,placeholder:cn?'议题':'Topic',onChange:e=>update(i,{title:e.target.value,done:false})}),
+        h('input',{type:'number',min:0,max:1440,style:{width:70},value:x.budget,'aria-label':cn?'计划分钟':'Minutes',onChange:e=>update(i,{budget:Math.min(1440,Math.max(0,Math.floor(Number(e.target.value))))})}),' min',button('×',remove)),
+        h('div',{className:'friday-row'},h('input',{placeholder:cn?'关键词（默认议题）':'Keyword (defaults to title)',value:x.keyword??'',onChange:e=>update(i,{keyword:e.target.value||undefined}),maxLength:80}),
+        check(cn?'确认完成':'Confirmed',!!x.done,done=>update(i,{done})),
+        !x.done&&h('small',null,`${cn?'建议':'Suggested'} ${share} min`)),
+        hits.length?hits.map(r=>h('div',{key:r.id},button(`#${r.id} ${clock(r.atMs)}`,()=>jump(r.id),false,'friday-cite'),r.text.slice(0,120))):h('small',null,cn?'尚无匹配原文':'No literal matches'))
+    }
+    function Transcript({ meeting, local, t, act, busy, revision }) {
+      const { id, count } = meeting
+      const [data, setData] = useState({ rows: [], marks: new Set(), loaded: false, revision: -1 })
+      const [failure, fail] = useState('')
+      const [retry, reload] = useState(0)
+      const [query, search] = useState('')
+      const [jumpId, setJumpId] = useState('')
+      const [pairs, setPairs] = useState([])
+      const [reviewing, review] = useState(false)
+      const [minutes, setMinutes] = useState(null)
+      const minutesRequest = useRef(null)
+      useEffect(() => () => minutesRequest.current?.abort(), [id])
+      async function generateMinutes() {
+        if (minutesRequest.current) return
+        const req = minutesRequest.current = new AbortController()
+        setMinutes({ pending: true })
+        try {
+          const signal = AbortSignal.any([req.signal, AbortSignal.timeout(8000)])
+          const { items } = await local.call({ action: 'minutes', id }, signal)
+          if (!req.signal.aborted) setMinutes({ items })
+        } catch {
+          if (!req.signal.aborted) setMinutes({ error: true })
+        } finally { minutesRequest.current = null }
+      }
+      const [marked, onlyMarked] = useState(false)
+      const [page, turn] = useState(null)
+      const [feedback, report] = useState('')
+      const list = useRef(null)
+      const download = useRef(null)
+      const { rows, marks } = data
+      useEffect(() => {
+        if (!reviewing) return
+        const req = new AbortController()
+        local.call({action:'review',id},AbortSignal.any([req.signal,AbortSignal.timeout(8000)]))
+          .then(value=>{if(!req.signal.aborted)setPairs(value.items)})
+          .catch(()=>{if(!req.signal.aborted)report(t('failed'))})
+        return ()=>req.abort()
+      },[reviewing,id,rows.length,local,t])
+      // A changing live count must not cancel a long initial backfill on every new line.
+      const behind = rows.length < count
+      useEffect(() => {
+        if (!behind && data.revision === revision && !failure) return
+        const req = new AbortController()
+        async function readPages() {
+          const added = []
+          let result
+          do {
+            result = await local.call({ action: 'rows', id, offset: rows.length + added.length }, AbortSignal.any([req.signal, AbortSignal.timeout(10000)]))
+            if (req.signal.aborted) return
+            if (result.more && !result.rows.length) throw Error()
+            added.push(...result.rows)
+          } while (result.more && rows.length + added.length < count)
+          setData({ rows: added.length ? rows.concat(added) : rows, marks: new Set(result.bookmarks), loaded: true, revision })
+          fail('')
+        }
+        readPages().catch(err => { if (!req.signal.aborted) fail(err.message || t('failed')) })
+        return () => req.abort()
+      }, [local, id, behind, behind ? rows.length : 0, revision, retry, t])
+      const needle = query.trim().toLowerCase()
+      const matches = React.useMemo(() => !needle && !marked ? rows : rows.filter(r => (!marked || marks.has(r.id)) &&
+        `${r.speaker} ${r.text}`.toLowerCase().includes(needle)), [needle, marked, rows, marks])
+      const pages = Math.max(1, Math.ceil(matches.length / 80))
+      const current = Math.min(page ?? pages, pages)
+      const visible = matches.slice(80 * (current - 1), 80 * current)
+      React.useLayoutEffect(() => {
+        if (page == null) list.current.scrollTop = list.current.scrollHeight
+      }, [page, matches.length])
+      React.useLayoutEffect(() => {
+        if (page != null) list.current.scrollTop = 0
+      }, [current, needle, marked])
+      async function transfer(copy) {
+        const text = [meeting.title, new Date(meeting.startedAt).toLocaleString(), meeting.rehearsal ? t('sample') : meeting.source, '',
+          ...rows.map(r => `${marks.has(r.id) ? '★ ' : ''}[${clock(r.atMs)}] ${r.speaker}: ${r.text}`)].join('\r\n')
+        try {
+          if (copy) await navigator.clipboard.writeText(text)
+          else {
+            const href = URL.createObjectURL(new Blob(['\uFEFF', text], { type: 'text/plain;charset=utf-8' }))
+            try { download.current.href = href; download.current.click() }
+            finally { download.current.removeAttribute('href'); setTimeout(() => URL.revokeObjectURL(href), 1000) }
+          }
+          report(t(copy ? 'copied' : 'sent'))
+        } catch { report(t('transferError')) }
+      }
+      const loading = !data.loaded || rows.length < count
+      const blocked = loading || !rows.length || !!failure || busy || data.revision !== revision
+      function rowFor(key) {
+        const row = rows[Number(key) - 1]
+        return row && row.id === key ? row : null
+      }
+      function jump(key) {
+        const row = rowFor(key)
+        if (!row) return report(t('invalidId'))
+        report(''); setJumpId(key); search(''); onlyMarked(false); turn(Math.ceil(Number(key) / 80))
+        requestAnimationFrame(() => list.current?.querySelector(`[data-row="${row.id}"]`)?.scrollIntoView({ block: 'center' }))
+      }
+      const citations = (meeting.citations ?? []).filter(rowFor)
+      return h('section', { style: { marginTop: 14 } },
+        h(Plan,{rows,t,jump}),
+        h('div', { className: 'friday-row' }, h('strong', null, t('transcript')), h('small', { className: 'friday-grow' }, `${matches.length} / ${rows.length}`),
+          button(t('copy'), () => transfer(true), blocked), button(t('download'), () => transfer(false), blocked),
+          h('a', { ref: download, hidden: true, download: `Friday-${meeting.startedAt}.txt` })),
+        h('div', { className: 'friday-row' }, h('input', { type: 'search', value: query, placeholder: t('search'), 'aria-label': t('search'),
+          onChange: e => { search(e.target.value); turn(e.target.value ? 1 : null) } }),
+          check(t('marked'), marked, value => { onlyMarked(value); turn(value ? 1 : null) }),
+          check(t('follow'), page == null, value => turn(value ? null : current))),
+        h('form', { className: 'friday-row', onSubmit: e => { e.preventDefault(); jump(jumpId.trim()) } },
+          h('input', { inputMode: 'numeric', value: jumpId, placeholder: t('jumpId'), 'aria-label': t('jumpId'),
+            onChange: e => { setJumpId(e.target.value); report('') } }),
+          h('button', { type: 'submit', disabled: loading }, t('jump'))),
+        citations.length > 0 && h('div', { className: 'friday-row' }, h('small', null, t('citations')),
+          citations.map(key => h('button', { key, type: 'button', className: 'friday-cite', onClick: () => jump(key) }, `#${key}`))),
+        h('details', null, h('summary', null, t('minutes')),
+          h('small', null, t('minutesHint')),
+          h('div', { className: 'friday-row' }, button(t(minutes?.pending ? 'generating' : minutes?.items ? 'regenerate' : 'generate'),
+            generateMinutes, blocked || !!minutes?.pending)),
+          h(Alert, { message: minutes?.error && t('failed') }),
+          minutes?.items && (minutes.items.length ? minutes.items.map(item => h('article', { key: `${item.kind}-${item.id}` },
+            h('strong', null, t(item.kind)), ' ', button(`#${item.id}`, () => jump(String(item.id)), false, 'friday-cite'), item.text)) :
+            h('small', { role: 'status' }, t('noClues')))),
+        h('details',{onToggle:e=>review(e.currentTarget.open)},h('summary',null,t('notes')),
+          h('small',null,t('reviewHint')),pairs.length ? pairs.map(pair=>h('article',{key:pair.question},
+            [pair.question,pair.response].map(key=>{
+              const row = rowFor(key)
+              return row && h('div',{key},button(clock(row.atMs),()=>jump(key),false,'friday-cite'),row.text)
+            }))) : h('small',null,t('none'))),
+        feedback && h('small', { role: 'status' }, feedback),
+        failure ? h('div', null, h(Alert, { message: failure }), button(t('retry'), () => reload(n => n + 1))) : loading && h('progress', { 'aria-label': t('loading') }),
+        h('div', { className: 'friday-list', ref: list, onScroll: e => {
+          const node = e.currentTarget
+          if (page == null && node.scrollHeight - node.scrollTop - node.clientHeight > 32) turn(current)
+        } }, visible.length ? visible.map(row => h('article', { key: row.id, 'data-row':row.id, 'data-current': marks.has(row.id) ? '' : undefined },
+          h('small', null, h('span', null, `#${row.id} · `, h('time', null, clock(row.atMs)), ' · ', row.speaker),
+            button(marks.has(row.id) ? `★ ${t('unmark')}` : `☆ ${t('mark')}`, () => act({ action: 'bookmark', id, rowId: row.id }), busy, 'friday-cite')), row.text)) :
+          !loading && h('article', null, h('small', null, t(rows.length ? 'noMatch' : inProgress(meeting) ? 'waiting' : 'emptyLocal')))),
+        pages > 1 && h('div', { className: 'friday-row' }, button(t('older'), () => turn(current - 1), current === 1), `${current} / ${pages}`,
+          button(t('newer'), () => turn(current + 1), current === pages), button(t('latest'), () => turn(null), page == null)))
+    }
+    function HistoryAccess({meeting,meetings,act,busy,error,t,pinned}) {
+      const [choice,choose]=useState('')
+      const options=meetings.filter(m=>m.saved && m.id!==meeting.id && m.endedAt && m.markCount)
+      const set=historyId=>{choose('');return act({action:'share',id:meeting.id,sessionId:meeting.sessionId,historyId})}
+      const label=m=>`${m.title} · ${new Date(m.startedAt).toLocaleString()}`
+      const source=options.find(m=>m.id===meeting.historyId)
+      if(source)return h('div',{className:'friday-row'},h('small',null,`${t('sharedFrom')} · ${label(source)} · ★ ${meeting.sharedCount}`),button(t('unshare'),()=>set(null),busy))
+      if(!pinned||!options.length)return null
+      return h('details',null,h('summary',null,t('shareTitle')),h('small',null,t('shareHint')),
+        h('select',{value:choice,onChange:e=>choose(e.target.value),'aria-label':t('chooseHistory')},h('option',{value:''},t('chooseHistory')),
+          options.map(m=>h('option',{key:m.id,value:m.id},`${label(m)} · ★ ${m.markCount}`))),
+        button(t('shareNow'),()=>set(choice),busy||error||!options.some(m=>m.id===choice)))
+    }
+    function AgentAccess({ meeting, act, busy, error, t }) {
+      const [confirming, confirm] = useState(false)
+      const set = enabled => {
+        confirm(false)
+        return act({action:'permission',id:meeting.id,sessionId:meeting.sessionId,enabled})
+      }
+      return h('section',null,
+        h('div',{className:'friday-row'}, h('strong',null,'Agent · ',t(meeting.granted?'approved':'denied')),
+          meeting.granted ? button(t('revoke'),()=>set(false),busy,'friday-danger') :
+            !confirming && button(t('grant'),()=>confirm(true),busy||error||meeting.reads>=30)),
+        confirming && !meeting.granted && h('div',{className:'friday-row'},h('small',null,t('disclosure')),
+          button(t('cancel'),()=>confirm(false)),button(t('grant'),()=>set(true),busy||error,'friday-primary')),
+        h('small',null,`${t('usage')} ${meeting.reads}/30 · ${t('characters')} ${meeting.chars}`))
+    }
+    function LocalCenter({ ctx, local, t, switchMode, pinned }) {
+      const { meetings, busy: syncing, error, archiveError } = React.useSyncExternalStore(local.subscribe, local.getSnapshot)
+      const [selected, select] = useState(null)
+      const [creating, create] = useState(false)
+      const [historyQuery, filterHistory] = useState('')
+      const titleFilter = creating ? '' : historyQuery.trim().toLowerCase()
+      const visibleMeetings = titleFilter ? meetings.filter(m => inProgress(m) || m.title.toLowerCase().includes(titleFilter)) : meetings
+      const [busy, wait] = useState(false)
+      const [message, show] = useState('')
+      const [confirm, ask] = useState(false)
+      const [revision, refresh] = useState(0)
+      const request = useRef(null)
+      const meeting = pinned ? meetings.find(m => m.sessionId === pinned.sessionId && m.id === pinned.id) : meetings.find(m => m.id === selected)
+      const navigation = useRef(null)
+      const [opening, setOpening] = useState(false)
+      const active = meetings.filter(inProgress)
+      const full = active.length >= 3
+      useEffect(() => {
+        local.watch(true)
+        return () => { local.watch(false); request.current?.abort(); navigation.current?.abort() }
+      }, [local])
+      function open(id) { navigation.current?.abort(); navigation.current=null; setOpening(false); select(id); create(false); ask(false); show('') }
+      async function act(args) {
+        if (request.current) return
+        const req = request.current = new AbortController()
+        wait(true); show('')
+        try {
+          const result = await local.call(args, AbortSignal.any([req.signal, AbortSignal.timeout(20000)]))
+          if (req.signal.aborted) return
+          if (args.action === 'delete') open(null)
+          if (args.action === 'start' || args.action === 'rehearse') {
+            open(result.id)
+            void navigate({id:result.id,title:args.title})
+          }
+          refresh(n => n + 1)
+        } catch (err) {
+          if (!req.signal.aborted) show(err.name === 'Error' && err.message || t('syncError'))
+        } finally {
+          request.current = null
+          if (!req.signal.aborted) { wait(false); local.run() }
+        }
+      }
+      function metadata(m) {
+        return h('small', null, new Date(m.startedAt).toLocaleString(), ' · ', m.rehearsal ? t('sample') : m.source,
+          m.mic ? ` + ${t('mic')}` : '', ' · ', clock(Math.max(0, (m.endedAt ?? Date.now()) - m.startedAt)))
+      }
+      async function navigate(target) {
+        if (navigation.current) return
+        const req = navigation.current = new AbortController()
+        setOpening(true); show('')
+        try { await openMeeting(ctx, local, target, req.signal) }
+        catch { if (!req.signal.aborted) show(t('chatFailed')) }
+        finally { if (!req.signal.aborted) { navigation.current=null; setOpening(false); local.run() } }
+      }
+      function control(action, label = action, className = '') {
+        return button(t(label), () => act({ action, id: meeting.id }), busy || (error && action === 'resume'), className)
+      }
+      return h(React.Fragment, null,
+        h('header', null, h(Icon, { size: 19, active: true }), h('strong', { className: 'friday-grow' }, t('brand')),
+          (syncing || busy) && h('progress', { style: { width: 42 }, 'aria-label': t('loading') }),
+          button(t('status'), () => { local.run(); refresh(n => n + 1) }, busy || syncing),
+          archiveError && h(Alert,{message:t('archiveError')}),
+          pinned ? button(t('title'), () => ctx.layout.selectPanel('friday')) :
+            button(`← ${t(meeting || creating ? 'title' : 'back')}`, () => meeting || creating ? open(null) : ctx.layout.selectPanel(null), busy)),
+        h(Alert, { message: error && t('disconnected') }), h(Alert, { message }),
+        meeting ? h(React.Fragment, null,
+          h('nav', null, h('h1', { className: 'friday-grow' }, meeting.title), h(State, { meeting, t }),
+            !pinned && button(t(opening ? 'loading' : 'meetingChat'), () => navigate(meeting), opening || busy || error, 'friday-primary'),
+            meeting.state === 'streaming' && control('pause'), meeting.state === 'paused' && control('resume', 'resume', 'friday-primary'),
+            inProgress(meeting) ? meeting.state !== 'stopping' && control('stop', 'stopLocal', 'friday-danger') : !pinned && !confirm && button(t('remove'), () => ask(true), busy)),
+          confirm && h('div', { className: 'friday-row' }, t('irreversible'), button(t('cancel'), () => ask(false), busy), control('delete', 'confirm', 'friday-danger')),
+          h('div', { className: 'friday-row' }, metadata(meeting)),
+          meeting.rehearsal && Number.isFinite(meeting.progress) && h('label',{className:'friday-row'},t('sampleProgress'),h('progress',{max:1,value:meeting.progress}),`${Math.floor(meeting.progress*100)}%`),
+          inProgress(meeting) && !error && h(Levels, { meeting, t }),
+          h(Alert, { message: meeting.notice }),
+          h(LocalSaving, { key: `saving-${meeting.id}-${meeting.saved}`, meeting, t, act, busy: busy || error }),
+          meeting.sessionId && (pinned || meeting.granted) && h(AgentAccess,{key:`access-${meeting.id}`,meeting,act,busy,error,t}),
+          meeting.granted && h(HistoryAccess,{key:`history-${meeting.id}`,meeting,meetings,act,busy,error,t,pinned}),
+          h(Transcript, { key: meeting.id, meeting, local, t, act, busy: busy || error, revision })) : pinned ?
+          h('p', {role:'status'}, t(syncing ? 'loading' : 'missingMeeting')) : h(React.Fragment, null,
+          h('nav', null, h('h1', { className: 'friday-grow' }, t('local')),
+            !creating && button(t('demo'), switchMode, busy),
+            !creating && button(`＋ ${t('create')}`, () => { create(true); show('') }, full || busy || syncing || error, 'friday-primary')),
+          full && h('small', null, t('limit')),
+          !creating && h(Offline,{t}),
+          creating && h('small', null, t('autoChat')),
+          creating && h(NewMeeting, { local, t, act, busy, disabled: full || error, taken: active.some(m => !m.rehearsal && m.mic), cancel: () => open(null) }),
+          !creating && !meetings.length && !syncing && !error && h('p', null, t('noMeetings')),
+          !creating && meetings.length > active.length && h('div', { className: 'friday-row' },
+            h('input', { type: 'search', value: historyQuery, placeholder: t('historySearch'), 'aria-label': t('historySearch'), onChange: e => filterHistory(e.target.value) }),
+            visibleMeetings.length === active.length && h('small', { role: 'status' }, t('noHistory'))),
+          h('div', { className: 'friday-cards' }, visibleMeetings.map(m => h('button', { key: m.id, type: 'button', disabled: busy, className: 'friday-card', onClick: () => open(m.id) },
+            h('span', { className: 'friday-row' }, h(State, { meeting: m, t }), h('small', null, `${t('lines')} ${m.count}`)),
+            m.saveError ? h('small', { className: 'friday-danger' }, t('saveError')) : m.saved && h('small', null, t(m.restored ? 'restored' : 'saved')),
+            h('strong', null, m.title), metadata(m), m.notice && h('small', { className: 'friday-danger' }, m.notice),
+            h('span', { className: 'friday-open' }, t('open'), h('span', { 'aria-hidden': true }, '→')))))),
+        h('p', null, h('small', null, t(pinned ? 'privateNote' : 'memory'), !pinned && meeting && inProgress(meeting) && !meeting.rehearsal ? ` ${t('newHint')}` : '')))
+    }
+    function BackgroundNotice({ local, t, back }) {
+      const { meetings, error } = React.useSyncExternalStore(local.subscribe, local.getSnapshot)
+      if (!error && !meetings.some(m => !m.rehearsal && inProgress(m))) return null
+      return h('p', { role: 'status', className: 'friday-row' }, t(error ? 'disconnected' : 'background'), button(t('local'), back))
+    }
+    function Center({ ctx, store, local, t }) {
+      const { meetings, busy, error } = React.useSyncExternalStore(store.subscribe, store.getSnapshot)
+      const [selected, select] = useState(null)
+      const [demo, rehearse] = useState(false)
+      const meeting = meetings.find(m => m.id === selected)
+      if (!demo) return h('div', { className: 'friday-panel' }, h('style', null, css), h('div', { className: 'friday-inner' },
+        h(LocalCenter, { ctx, local, t, switchMode: () => rehearse(true) })))
+      return h('div', { className: 'friday-panel' }, h('style', null, css), h('div', { className: 'friday-inner' },
+        h('header', null, h(Icon, { size: 19, active: true }), h('strong', { className: 'friday-grow' }, t('brand')),
+          busy && h('progress', { style: { width: 42 }, 'aria-label': t('loading') }),
+          h('button', { type: 'button', disabled: busy, onClick: () => store.run('status') }, t('status')),
+          h('button', { type: 'button', onClick: () => meeting ? select(null) : rehearse(false) }, '← ', t(meeting ? 'demo' : 'local'))),
+        error && h('div', { role: 'alert', className: 'friday-error' }, t(meetings.length ? 'stale' : 'failed')),
+        h(BackgroundNotice, { local, t, back: () => { select(null); rehearse(false) } }),
+        !meeting && h('nav', null, h('h1', null, t('demo')), h('small', null, meetings.length)),
+        h('small', { style: { display: 'block', marginTop: 12 } }, t('privacy')),
+        meeting ? h(Workspace, { key: meeting.id, meeting, store, t, busy, error }) :
+          h('div', { className: 'friday-cards' }, meetings.map(m => h('button', { key: m.id, type: 'button', className: 'friday-card', onClick: () => select(m.id) },
+            h('span', { className: 'friday-row' }, h('span', { className: 'friday-grow' }, h(State, { meeting: m, t })), h(Elapsed, { meeting: m, error })),
+            h('strong', null, m.title), h('small', null, `${t('lines')} ${m.rows.length} · ${t('links')} ${m.notes.length}`),
+            h('span', { className: 'friday-open' }, t('open'), h('span', { 'aria-hidden': true }, '→')))))))
+    }
+    return {
+      inject: ['slots', 'locale', 'layout', 'connection', 'sessions', 'uiWorkspace', 'sidebarRight', 'sidebarRightTabs'],
+      apply(ctx) {
+        ctx.effect(() => ctx.locale.register(ns, { zh, en }))
+        const t = ctx.locale.bind(ns)
+        const store = createStore(ctx)
+        const local = createStore(ctx, true)
+        local.pendingNames = new Set()
+        const tabId = '@realjerryking/friday/meeting'
+        ctx.effect(() => ctx.sidebarRightTabs.register({id:tabId, kind, title:()=>t('brand')}))
+        ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({name:'sidebar.right.pane.tab',key:tabId}, function MeetingTab({sessionId}) {
+          const {meetings} = React.useSyncExternalStore(local.subscribe,local.getSnapshot)
+          const id = sessionId && meetings.find(m=>m.sessionId===sessionId)?.id
+          return h('div',{className:'friday-panel'},h('style',null,css),h('div',{className:'friday-inner'},
+            h(LocalCenter,{key:sessionId,ctx,local,t,pinned:{sessionId,id}})))
+        }))
+        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+          name: 'sidebar.panellist', id: 'friday', order: 40, label: () => t('brand'),
+        }, Icon))
+        ctx.slots.inject('sidebar.panellist.trailing', () => ctx.slots.register({
+          name: 'sidebar.panellist.trailing', id: 'friday',
+        }, ({ wide }) => h(Badge, { wide, store, local, t })))
+        ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'friday' }, () => h(Center, { ctx, store, local, t })))
+        ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+          name: 'conversation.composer.dock', id: 'friday', order: 5, label: () => t('entry'),
+        }, () => h(React.Fragment, null, h('style', null, css),
+          h('button', { type: 'button', className: 'friday-entry', title: t('entry'), onClick: () => ctx.layout.selectPanel('friday') },
+            h(Icon, { size: 15, active: true }), t('entry'), h(Badge, { store, local, t, wide:true })))))
+      },
+    }
+  },
+})
