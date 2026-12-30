@@ -464,6 +464,14 @@
     };
   }
 
+  // src/brief-view.ts
+  function currentBrief(meeting, snapshot, now) {
+    if (!meeting.briefRevision || snapshot?.revision !== meeting.briefRevision || !(snapshot.expires > now)) return null;
+    const state = meeting.briefState;
+    if (snapshot.card) return state === (snapshot.card.feedback ?? "ready") ? snapshot : null;
+    return state === "waiting" || state === "read" ? snapshot : null;
+  }
+
   // src/facilitate.ts
   function candidates(rows, confirmed) {
     const used = new Set(confirmed.map((x) => x.rowId));
@@ -1509,8 +1517,8 @@
       function Strategy({ meeting, local, t, act, busy, jump }) {
         const cn = t("title") === "会议中心", [plan, setPlan] = useState(null), [index, pick] = useState(0);
         const [snapshot, show] = useState(null), [error, fail] = useState(false), [nonce, retry] = useState(0);
-        const { id, sessionId, briefState } = meeting;
-        const view = briefState && briefState !== "outdated" && snapshot?.expires > Date.now() ? snapshot : null;
+        const { id, sessionId, briefState, briefRevision } = meeting;
+        const view = currentBrief(meeting, snapshot, Date.now());
         useEffect(() => {
           const req = new AbortController(), signal = AbortSignal.any([req.signal, AbortSignal.timeout(8e3)]);
           fail(false);
@@ -1526,7 +1534,7 @@
             if (!req.signal.aborted) fail(true);
           });
           return () => req.abort();
-        }, [id, sessionId, briefState, nonce]);
+        }, [id, sessionId, briefState, briefRevision, nonce]);
         const card = view?.card, topic = plan?.topics[index], refresh = () => retry((n) => n + 1);
         const feedback = (value) => act({ action: "strategyFeedback", id, sessionId, ticket: view.ticket, feedback: value }).then(refresh);
         return h(

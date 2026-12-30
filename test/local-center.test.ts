@@ -231,6 +231,39 @@ test('response trail scores synthetic turns without claiming resolution or expos
   emit(speech('我建议读研'));assert.equal((await f.status())[0].response,undefined);
 });
 
+test('same-state replacement between polls hides the previous card even with identical evidence and expiry',async t=>{
+  const {currentBrief}=await import('../src/brief-view.ts');
+  const f=fixture({load:()=>[],save(){},remove(){}});t.after(f.dispose);
+  const {id}=await f.act('rehearse',{title:'合成',mic:false});
+  const binding={id,sessionId:'test'},emit=f.workers[0].event;
+  const ask=(action:string,params={})=>f.query('test',{action,...params},new AbortController().signal);
+  const state=async()=>(await f.status())[0];
+  emit({kind:'state',state:'streaming'});emit(speech('我建议读研'));
+  await f.act('bind',binding);await f.act('persist',{id,enabled:true});
+  await f.act('savePlan',{id,plan:{goal:'测试',topics:[{title:'读研',budget:5}],version:1}});
+  await f.act('permission',{...binding,enabled:true});
+  async function replace(question:string){
+    await f.act('authorizeTopic',{...binding,version:1,topic:0});
+    const {ticket}=ask('strategy');
+    ask('suggest',{ticket,finding:'需核对背景',question,quotes:[{id:'1',text:'我建议读研'}]});
+    return (await f.act('strategyView',binding)).view;
+  }
+  const old=await replace('前提是什么？'),before=await state();
+  assert.equal(currentBrief(before,old,Date.now()),old);
+  await f.act('strategyFeedback',{...binding,ticket:old.ticket,feedback:'clear'});
+  const next=await replace('能举例吗？'),after=await state();
+  assert.equal(before.briefState,after.briefState);assert.notEqual(before.briefRevision,after.briefRevision);
+  assert(!JSON.stringify(after).includes(next.ticket));
+  assert.equal(currentBrief(after,{...old,expires:next.expires},Date.now()),null);
+  assert.equal(currentBrief(after,next,next.expires),null);
+  assert.equal(currentBrief(after,next,Date.now()),next);
+  await assert.rejects(f.act('strategyFeedback',{...binding,ticket:old.ticket,feedback:'used'}));
+  const used=await f.act('strategyFeedback',{...binding,ticket:next.ticket,feedback:'used'});
+  assert.equal(currentBrief(await state(),next,Date.now()),null);
+  assert.equal(currentBrief(await state(),used.view,Date.now()),used.view);
+  assert.equal((await state()).reads,2);
+});
+
 test('new evidence invalidates pending, in-flight and visible cards without granting another read',async t=>{
   const f=fixture({load:()=>[],save(){},remove(){}});t.after(f.dispose);
   const {id}=await f.act('rehearse',{title:'合成',mic:false});

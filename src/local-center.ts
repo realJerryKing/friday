@@ -10,7 +10,7 @@ import type {preflight} from '../scripts/preflight.ts';
 
 type Source=Awaited<ReturnType<typeof listSources>>[number];
 type Row={id:string;text:string;speaker:string;atMs:number};
-type Brief={ticket:string;topic:number;through:number;expires:number;epoch:number;state:string;
+type Brief={revision:string;ticket:string;topic:number;through:number;expires:number;epoch:number;state:string;
   selection:ReturnType<ReturnType<typeof reasoningWindow>['select']>;
   packet?:ReturnType<typeof evidence>;card?:{finding:string;question:string;quotes:{id:string;text:string}[];feedback?:'used'|'dismissed'}};
 type Plan={goal:string;topics:{title:string;keyword?:string;done?:boolean;budget:number}[];version:number};
@@ -146,7 +146,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
         const {rows,marks,epochs,target,worker,levels,shared,plan,brief,actions,...info}=entry;
         const prompt=entry.state==='streaming'?prompts.get(entry)?.current(Date.now()):undefined;
         const response=entry.state==='streaming'?prompts.get(entry)?.response(Date.now()):undefined;
-        return {...info,...(response?{response}:{}),...(prompt?{prompt:structuredClone(prompt)}:{}),openTasks:actions?.filter(a=>a.kind==='task'&&!a.done).length??0,briefState:b?.card?b.card.feedback??'ready':b?.packet?'read':b?'waiting':entry.granted&&outdated.has(entry)?'outdated':'',
+        return {...info,...(b?{briefRevision:b.revision}:{}),...(response?{response}:{}),...(prompt?{prompt:structuredClone(prompt)}:{}),openTasks:actions?.filter(a=>a.kind==='task'&&!a.done).length??0,briefState:b?.card?b.card.feedback??'ready':b?.packet?'read':b?'waiting':entry.granted&&outdated.has(entry)?'outdated':'',
           levels:{...levels},markCount:marks.size,sharedCount:shared?.size??0,count:rows.length,afterPause:epochs.at(-1)??0};
       }).reverse()};
     }
@@ -321,7 +321,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
       const topic=m.plan.topics[index];
       const selection=reasoning(m).select(topic.keyword?.trim()||topic.title);
       outdated.delete(m);
-      m.brief={topic:index,selection,ticket:randomUUID(),through:m.rows.length,expires:Date.now()+300000,epoch:m.epochs.length,state:m.state};
+      m.brief={topic:index,selection,revision:randomUUID(),ticket:randomUUID(),through:m.rows.length,expires:Date.now()+300000,epoch:m.epochs.length,state:m.state};
       return {};
     }
     if(action==='strategyView'||action==='strategyFeedback'){
@@ -334,7 +334,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
         if(!b.card||b.card.feedback||!(args.feedback==='used'||args.feedback==='dismissed'))reject();
         b.card.feedback=args.feedback;
       }else exact('id','sessionId');
-      return {view:b?structuredClone({ticket:b.ticket,topic:m.plan!.topics[b.topic].title,through:b.through,expires:b.expires,card:b.card}):null};
+      return {view:b?structuredClone({revision:b.revision,ticket:b.ticket,topic:m.plan!.topics[b.topic].title,through:b.through,expires:b.expires,card:b.card}):null};
     }
     if(action==='savePlan'){
       exact('id','plan');const next=validatePlan(args.plan);

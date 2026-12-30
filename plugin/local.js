@@ -698,6 +698,7 @@ function companion(deps) {
         const response = entry.state === "streaming" ? prompts.get(entry)?.response(Date.now()) : void 0;
         return {
           ...info,
+          ...b ? { briefRevision: b.revision } : {},
           ...response ? { response } : {},
           ...prompt ? { prompt: structuredClone(prompt) } : {},
           openTasks: actions?.filter((a) => a.kind === "task" && !a.done).length ?? 0,
@@ -950,7 +951,7 @@ function companion(deps) {
       const topic = m.plan.topics[index];
       const selection = reasoning(m).select(topic.keyword?.trim() || topic.title);
       outdated.delete(m);
-      m.brief = { topic: index, selection, ticket: randomUUID(), through: m.rows.length, expires: Date.now() + 3e5, epoch: m.epochs.length, state: m.state };
+      m.brief = { topic: index, selection, revision: randomUUID(), ticket: randomUUID(), through: m.rows.length, expires: Date.now() + 3e5, epoch: m.epochs.length, state: m.state };
       return {};
     }
     if (action === "strategyView" || action === "strategyFeedback") {
@@ -966,7 +967,7 @@ function companion(deps) {
         if (!b.card || b.card.feedback || !(args.feedback === "used" || args.feedback === "dismissed")) reject();
         b.card.feedback = args.feedback;
       } else exact("id", "sessionId");
-      return { view: b ? structuredClone({ ticket: b.ticket, topic: m.plan.topics[b.topic].title, through: b.through, expires: b.expires, card: b.card }) : null };
+      return { view: b ? structuredClone({ revision: b.revision, ticket: b.ticket, topic: m.plan.topics[b.topic].title, through: b.through, expires: b.expires, card: b.card }) : null };
     }
     if (action === "savePlan") {
       exact("id", "plan");

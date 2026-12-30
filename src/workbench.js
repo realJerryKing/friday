@@ -1,4 +1,5 @@
 import {review as preview} from './import-review.ts'
+import {currentBrief} from './brief-view.ts'
 import {planTopics,coverage,allocation,participation,candidates,nextCue,discussionClues} from './facilitate.ts'
 window.__ModuleLoader__.load({
   id: '@realjerryking/friday',
@@ -493,8 +494,8 @@ window.__ModuleLoader__.load({
     function Strategy({meeting,local,t,act,busy,jump}){
       const cn=t('title')==='会议中心', [plan,setPlan]=useState(null), [index,pick]=useState(0)
       const [snapshot,show]=useState(null), [error,fail]=useState(false), [nonce,retry]=useState(0)
-      const {id,sessionId,briefState}=meeting
-      const view=briefState&&briefState!=='outdated'&&snapshot?.expires>Date.now()?snapshot:null
+      const {id,sessionId,briefState,briefRevision}=meeting
+      const view=currentBrief(meeting,snapshot,Date.now())
       useEffect(()=>{
         const req=new AbortController(),signal=AbortSignal.any([req.signal,AbortSignal.timeout(8000)])
         fail(false);show(null);setPlan(null);pick(0)
@@ -502,7 +503,7 @@ window.__ModuleLoader__.load({
           .then(([p,v])=>{if(!req.signal.aborted){setPlan(p.plan);show(v.view)}})
           .catch(()=>{if(!req.signal.aborted)fail(true)})
         return ()=>req.abort()
-      },[id,sessionId,briefState,nonce])
+      },[id,sessionId,briefState,briefRevision,nonce])
       const card=view?.card,topic=plan?.topics[index],refresh=()=>retry(n=>n+1)
       const feedback=value=>act({action:'strategyFeedback',id,sessionId,ticket:view.ticket,feedback:value}).then(refresh)
       return h('article',null,
