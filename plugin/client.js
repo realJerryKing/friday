@@ -649,14 +649,14 @@
             const result = await call(id ? { action, id } : { action }, request.signal);
             if (closed || request !== pending) return;
             if (!Array.isArray(result?.meetings)) throw Error();
-            publish({ meetings: result.meetings, archiveError: !!result.archiveError, busy: false, error: false });
+            publish({ meetings: result.meetings, podcast: result.podcast, archiveError: !!result.archiveError, busy: false, error: false });
           } catch {
             if (!closed && request === pending) publish({ ...snapshot, busy: false, error: true });
           } finally {
             clearTimeout(timeout);
             if (!closed && request === pending) {
               pending = null;
-              const next = local ? !watching ? [] : snapshot.meetings.some(inProgress) ? [500] : snapshot.meetings.some((m) => m.granted) ? [2e3] : [] : snapshot.meetings.flatMap((m) => m.state === "running" ? [m.nextMs + 50] : []);
+              const next = local ? recording(snapshot.podcast) ? [500] : !watching ? [] : snapshot.meetings.some(inProgress) ? [500] : snapshot.meetings.some((m) => m.granted) ? [2e3] : [] : snapshot.meetings.flatMap((m) => m.state === "running" ? [m.nextMs + 50] : []);
               timer = setTimeout(run, snapshot.error ? 1e4 : Math.min(4e3, ...next));
             }
           }
@@ -686,6 +686,9 @@
       }
       function inProgress(m) {
         return !["ended", "interrupted"].includes(m.state);
+      }
+      function recording(rec) {
+        return !!rec && !["stopped", "interrupted"].includes(rec.state);
       }
       const zh = {
         archiveError: "本机归档不可用，当前仅使用内存。请备份并检查配置目录 data/friday 的文件与权限。",
@@ -1023,9 +1026,10 @@
         const capture = live.length - paused;
         const simulated = real.meetings.filter((m) => m.rehearsal && inProgress(m)).length + demo.meetings.filter((m) => m.state === "running").length;
         const error = real.error || !live.length && demo.error;
-        if (!live.length && !simulated && !error) return null;
-        const label = error ? t(real.error ? "disconnected" : "failed") : capture ? `${t("recording")} ${capture}` : paused ? `${t("paused")} ${paused}` : `${t("simulation")} ${simulated}`;
-        const color = error || capture ? "var(--dsw-alias-state-error-primary)" : "var(--dsw-alias-brand-primary)";
+        const rec = recording(real.podcast);
+        if (!rec && !live.length && !simulated && !error) return null;
+        const label = error ? t(real.error ? "disconnected" : "failed") : rec ? podcastLabel(real.podcast, t) : capture ? `${t("recording")} ${capture}` : paused ? `${t("paused")} ${paused}` : `${t("simulation")} ${simulated}`;
+        const color = error || capture || rec ? "var(--dsw-alias-state-error-primary)" : "var(--dsw-alias-brand-primary)";
         return h("span", { title: label, "aria-label": label, role: "img", style: wide ? { color, fontSize: 12, fontWeight: 600, padding: "0 6px", borderRadius: 9, background: `color-mix(in srgb,${color} 12%,transparent)` } : { display: "block", background: color, width: 7, height: 7, borderRadius: "50%" } }, wide ? error ? "!" : label : null);
       }
       function clock(ms) {
@@ -1143,6 +1147,106 @@
       }
       function Alert({ message }) {
         return message ? h("div", { role: "alert", className: "friday-error" }, message) : null;
+      }
+      function podcastLabel(rec, t) {
+        const cn = t("title") === "会议中心";
+        const states = cn ? { connecting: "连接录音设备", pausing: "正在封存", paused: "录音已暂停", stopping: "正在停止录音", stopped: "录音已停止", interrupted: "录音中断" } : { connecting: "Connecting", pausing: "Sealing", paused: "Recording paused", stopping: "Stopping", stopped: "Recording stopped", interrupted: "Recording interrupted" };
+        return `${rec.state === "recording" ? "● REC" : states[rec.state] || "Podcast"} · ${clock(rec.durationMs)}`;
+      }
+      function Podcast({ local, t, act, busy, error, rec, canStart }) {
+        const cn = t("title") === "会议中心", active = recording(rec);
+        const [info, setInfo] = useState(null), [source, choose] = useState(""), [consent, allow] = useState(false);
+        const [failed, fail] = useState(false), req = useRef(null);
+        useEffect(() => () => req.current?.abort(), []);
+        function reset() {
+          req.current?.abort();
+          choose("");
+          allow(false);
+          setInfo(null);
+          fail(false);
+        }
+        async function list() {
+          reset();
+          setInfo({ loading: true });
+          const request = req.current = new AbortController();
+          try {
+            const result = await local.call({ action: "podcastSources" }, AbortSignal.any([request.signal, AbortSignal.timeout(15e3)]));
+            if (!request.signal.aborted) setInfo(result);
+          } catch {
+            if (!request.signal.aborted) {
+              fail(true);
+              setInfo(null);
+            }
+          }
+        }
+        function meter(key, label) {
+          const v = rec.levels?.[key];
+          if (!v) return null;
+          return h(
+            "span",
+            { className: "friday-row" },
+            label,
+            h("meter", { "aria-label": label, min: -60, max: 0, value: Math.max(-60, v.peakDb) }),
+            `${v.peakDb} dBFS`,
+            h(Alert, { message: v.clipped ? cn ? "峰值触顶" : "Peak limit" : v.silent && (cn ? "持续低电平 ≥15 秒" : "Low for ≥15 s") })
+          );
+        }
+        if (!active && !canStart) return rec?.state === "interrupted" ? h(Alert, { message: rec.notice }) : null;
+        return h(
+          "section",
+          { "aria-label": "Podcast" },
+          h(
+            "div",
+            { className: "friday-row" },
+            h("strong", null, "Podcast"),
+            rec && h("strong", { style: { color: active ? "var(--dsw-alias-state-error-primary)" : void 0 } }, podcastLabel(rec, t)),
+            rec && h("small", null, rec.source),
+            active && rec.state === "recording" && button(cn ? "暂停录音" : "Pause recording", () => act({ action: "podcastPause", id: rec.id }), busy),
+            active && rec.state === "paused" && button(cn ? "继续录音" : "Resume recording", () => act({ action: "podcastResume", id: rec.id }), busy || error),
+            active && button(cn ? "停止录音" : "Stop recording", () => act({ action: "podcastStop", id: rec.id }), busy || rec.state === "stopping", "friday-danger"),
+            !active && !info && button(cn ? "设置双轨录音" : "Set up recording", list, busy || error)
+          ),
+          active && h("small", null, cn ? "录音与转写独立，暂停或结束转写不会停止录音。" : "Recording continues when transcription pauses or ends."),
+          active && !error && h(
+            "div",
+            { className: "friday-row" },
+            rec.state === "recording" && meter("host", t("mic")),
+            rec.state === "recording" && meter("guests", t("source")),
+            Number.isFinite(rec.remainingSeconds) && h("small", null, cn ? `磁盘约可录 ${Math.floor(rec.remainingSeconds / 60)} 分钟` : `~${Math.floor(rec.remainingSeconds / 60)} min left`),
+            h(Alert, { message: rec.lowSpace && (cn ? "磁盘余量不足 10 分钟" : "Under 10 minutes of space") })
+          ),
+          rec?.dir && h("small", { style: { display: "block", overflowWrap: "anywhere" } }, rec.dir),
+          h(Alert, { message: rec?.notice || failed && t("failed") }),
+          !active && info && h(
+            "div",
+            null,
+            h("p", null, cn ? "48 kHz / 24-bit WAV · 约 1.04 GB/小时 · 用户主目录下 Friday Podcasts。默认麦克风不受会议静音控制。" : "48 kHz / 24-bit WAV · ~1.04 GB/h · Friday Podcasts in your home folder. Meeting mute does not mute this mic."),
+            h(
+              "div",
+              { className: "friday-row" },
+              info.loading ? t("loading") : !info.ready ? cn ? "请检查 Windows 采集组件。" : "Check Windows capture components." : !info.sources.length ? t("noSource") : h(
+                "select",
+                { "aria-label": t("source"), value: source, onChange: (e) => {
+                  choose(e.target.value);
+                  allow(false);
+                } },
+                h("option", { value: "" }, t("choose")),
+                info.sources.map((s) => h("option", { key: s.id, value: s.id }, s.name + (s.active ? "" : ` · ${t("quiet")}`)))
+              ),
+              button(t("refreshSources"), list, info.loading),
+              button(t("cancel"), reset)
+            ),
+            source && h(
+              "div",
+              { className: "friday-row" },
+              check(cn ? "已获全体参会者同意，在本机录制所选应用及其子进程和默认麦克风。公开发布须另获授权。" : "All participants consent to local recording of this app tree and default mic. Publication requires separate permission.", consent, allow),
+              button(cn ? "开始双轨录音" : "Start recording", () => {
+                reset();
+                act({ action: "podcastStart", sourceId: source, recordConsent: consent, mic: true });
+              }, !consent || busy || error, "friday-danger")
+            )
+          )
+        );
       }
       function NewMeeting({ local, t, act, busy, taken, disabled, cancel }) {
         const [info, setInfo] = useState(null);
@@ -2095,7 +2199,7 @@
         );
       }
       function LocalCenter({ ctx, local, t, switchMode, pinned }) {
-        const { meetings, busy: syncing, error, archiveError } = React.useSyncExternalStore(local.subscribe, local.getSnapshot);
+        const { meetings, podcast, busy: syncing, error, archiveError } = React.useSyncExternalStore(local.subscribe, local.getSnapshot);
         const [selected, select] = useState(null);
         const [creating, create] = useState(false);
         const [historyQuery, filterHistory] = useState("");
@@ -2202,6 +2306,7 @@
           ),
           h(Alert, { message: error && t("disconnected") }),
           h(Alert, { message }),
+          h(Podcast, { key: `${podcast?.id || "new"}-${!!(pinned || meeting || creating)}`, local, t, act, busy, error, rec: podcast, canStart: !pinned && !meeting && !creating }),
           meeting ? h(
             React.Fragment,
             null,
@@ -2264,7 +2369,8 @@
         );
       }
       function BackgroundNotice({ local, t, back }) {
-        const { meetings, error } = React.useSyncExternalStore(local.subscribe, local.getSnapshot);
+        const { meetings, podcast, error } = React.useSyncExternalStore(local.subscribe, local.getSnapshot);
+        if (!error && recording(podcast)) return h("p", { role: "status", className: "friday-row" }, podcastLabel(podcast, t), button(t("local"), back));
         if (!error && !meetings.some((m) => !m.rehearsal && inProgress(m))) return null;
         return h("p", { role: "status", className: "friday-row" }, t(error ? "disconnected" : "background"), button(t("local"), back));
       }

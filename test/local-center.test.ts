@@ -11,8 +11,9 @@ function fixture(store?:Deps['store']){
   const targets:Source[]=[11,12,21,31,41].map(pid=>({pid,name:`应用${pid}`,started:`1300000000000000${pid}`,
     active:true,ancestors:pid===12?[11]:[]}));
   const workers:{start:Start;event:Event;exit:()=>void;commands:string[];disposed:number}[]=[];
-  const flags={windowsLocalReady:true,offlineRehearsalReady:true,failLaunch:false};
+  const flags={windowsCaptureReady:true,windowsLocalReady:true,offlineRehearsalReady:true,failLaunch:false};
   const center=companion({
+    podcastRoot:()=>'/synthetic',
     store,
     preflight:()=>({...flags,hints:[]} as ReturnType<Deps['preflight']>),
     listSources:async()=>structuredClone(targets),
@@ -32,6 +33,57 @@ function fixture(store?:Deps['store']){
 }
 
 const speech=(text:string,speaker='应用音频',atMs=0)=>({kind:'upsert',row:{text,speaker,atMs}});
+
+test('podcast authorization is purpose-specific, single-use and independent of the ASR model',async t=>{
+  const f=fixture();t.after(f.dispose);
+  const sourceId=(await f.act('podcastSources')).sources![0].id;
+  await assert.rejects(f.start(sourceId,true));
+  const args={sourceId,mic:true,recordConsent:true};
+  await assert.rejects(f.act('podcastStart',{...args,sourceId:(await f.sources())[0].id}));
+  await assert.rejects(f.act('podcastStart',{...args,recordConsent:false}));
+  await assert.rejects(f.act('podcastStart',{...args,mic:false}));
+  await assert.rejects(f.act('podcastStart',{...args,parent:'other'}));
+  f.flags.windowsLocalReady=false;
+  assert.equal((await f.act('podcastSources')).ready,true);
+  await f.act('podcastStart',args);assert.equal(f.workers.length,1);
+  await assert.rejects(f.act('podcastStart',args));
+  assert.equal(f.workers[0].start.type,'podcast');assert.deepEqual(await f.status(),[]);
+});
+
+test('transcription interruption cannot stop recording, pause and stop require worker acknowledgement',async t=>{
+  const f=fixture();t.after(f.dispose);
+  await f.start((await f.sources())[0].id,true);
+  const start=async()=>f.act('podcastStart',{sourceId:(await f.act('podcastSources')).sources![0].id,mic:true,recordConsent:true});
+  const {id}=await start();const [asr,rec]=f.workers;
+  const status=async()=>(await f.act('status')).podcast!;
+  rec.event({kind:'recording',state:'recording',durationMs:20,pcm:'private'});
+  asr.event({kind:'end',outcome:'interrupted'});asr.exit();
+  assert.deepEqual(rec.commands,[]);assert.equal((await status()).state,'recording');
+  assert(!JSON.stringify(await status()).includes('private'));
+  await assert.rejects(f.act('podcastStop',{id:'stale'}));
+  await f.act('podcastPause',{id});rec.event({kind:'recording',state:'recording'});
+  assert.equal((await status()).state,'pausing');
+  await assert.rejects(f.act('podcastResume',{id}));
+  rec.event({kind:'recording',state:'paused'});await f.act('podcastResume',{id});
+  await f.act('podcastStop',{id});rec.event({kind:'end',outcome:'stopped',durationMs:1000});
+  assert.equal((await status()).state,'stopping');await assert.rejects(start());
+  rec.exit();assert.equal((await status()).state,'stopped');
+  assert.deepEqual(rec.commands,['pause','resume','stop']);
+  await start();await assert.rejects(f.act('podcastStop',{id}));
+});
+
+test('recording fails closed on changed target and serializes concurrent launches',async t=>{
+  const f=fixture();t.after(f.dispose);
+  const choose=async()=>({sourceId:(await f.act('podcastSources')).sources![0].id,mic:true,recordConsent:true});
+  const args=await choose();f.targets[0].started='130000000000000099';
+  await assert.rejects(f.act('podcastStart',args));
+  const a=await choose(),b=await choose();
+  const results=await Promise.allSettled([f.act('podcastStart',a),f.act('podcastStart',b)]);
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+  assert.equal(f.workers.length,1);
+  await assert.rejects(f.start((await f.sources())[2].id,true));
+  f.workers[0].exit();assert.equal((await f.act('status')).podcast!.state,'interrupted');
+});
 
 test('actions: validate source and dates; guard version, isolate task details and support undo',async t=>{
   const f=fixture();t.after(f.dispose);

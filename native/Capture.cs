@@ -35,12 +35,12 @@ static class Capture
     {
         int pid;
         long started;
-        if ((args.Length != 4 && args.Length != 5) || args[0] != "--pid" || args[2] != "--started" ||
+        if (args.Length < 4 || args.Length > 6 || args[0] != "--pid" || args[2] != "--started" ||
             !int.TryParse(args[1], NumberStyles.None, CultureInfo.InvariantCulture, out pid) || pid <= 0 ||
             !long.TryParse(args[3], NumberStyles.None, CultureInfo.InvariantCulture, out started) || started <= 0 ||
-            (args.Length == 5 && args[4] != "--mic"))
+            (args.Length >= 5 && args[4] != "--mic") || (args.Length == 6 && args[5] != "--podcast"))
         {
-            Console.Error.WriteLine("Usage: Capture.exe --pid PID --started UTC_FILETIME [--mic]");
+            Console.Error.WriteLine("Usage: Capture.exe --pid PID --started UTC_FILETIME [--mic [--podcast]]");
             return 2;
         }
 
@@ -60,7 +60,7 @@ static class Capture
             bool failed = false;
             var worker = new Thread(() =>
             {
-                try { Run(pid, args.Length == 5, target); }
+                try { Run(pid, args.Length >= 5, args.Length == 6, target); }
                 catch (Exception e)
                 {
                     failed = true;
@@ -79,11 +79,11 @@ static class Capture
         }
     }
 
-    static void Run(int pid, bool microphone, WaitHandle target)
+    static void Run(int pid, bool microphone, bool podcast, WaitHandle target)
     {
         if (Stop.WaitOne(0) || target.WaitOne(0)) return;
-        using (var remote = new Track("remote", Activation.Loopback(pid)))
-        using (var mic = microphone && !Stop.WaitOne(0) ? new Track("mic", Activation.Microphone()) : null)
+        using (var remote = new Track("remote", Activation.Loopback(pid), podcast))
+        using (var mic = microphone && !Stop.WaitOne(0) ? new Track("mic", Activation.Microphone(), podcast) : null)
         {
             if (Stop.WaitOne(0) || target.WaitOne(0)) return;
             var events = new List<WaitHandle> { Stop, remote.Ready };
@@ -124,13 +124,13 @@ sealed class Track : IDisposable
     internal readonly AutoResetEvent Ready = new AutoResetEvent(false);
     bool started;
 
-    internal Track(string name, IAudioClient client)
+    internal Track(string name, IAudioClient client, bool podcast)
     {
-        Timeline = new PcmTimeline(name);
+        Timeline = new PcmTimeline(name, podcast);
         audio = client;
         // WASAPI supplies the channel matrix and sample-rate converter. Never
         // substitute a render endpoint if the process virtual device fails.
-        var format = new WaveFormat { Tag = 1, Channels = 1, Rate = 16000, BytesPerSecond = 32000, Align = 2, Bits = 16 };
+        var format = Timeline.Format;
         uint flags = EventCallback | AutoConvertPcm | SrcQuality;
         if (name == "remote") flags |= Loopback;
         audio.Initialize(0, flags, 0, 0, ref format, IntPtr.Zero);
@@ -172,22 +172,33 @@ sealed class Track : IDisposable
 
 sealed class PcmTimeline
 {
-    const int Samples = 320; // 20 ms, 16 kHz, mono
-    static readonly byte[] Silence = new byte[Samples * 2];
+    readonly int Samples, width;
+    readonly byte[] Silence;
+    internal readonly WaveFormat Format;
     readonly Dictionary<long, byte[]> frames = new Dictionary<long, byte[]>();
     readonly string channel;
     long end = -1;
 
-    internal PcmTimeline(string name) { channel = name; }
+    internal PcmTimeline(string name, bool podcast)
+    {
+        channel = name;
+        Samples = podcast ? 960 : 320;
+        width = podcast ? 3 : 2;
+        Silence = new byte[Samples * width];
+        Format = new WaveFormat { Tag = 1, Channels = 1, Rate = Samples * 50,
+            BytesPerSecond = Samples * 50 * width, Align = (ushort)width, Bits = (ushort)(width * 8) };
+    }
 
     internal void Place(IntPtr data, int count, int flags, long qpc, long origin, long now, long next)
     {
         const int Discontinuity = 1, Silent = 2, TimestampError = 4;
         bool estimated = (flags & TimestampError) != 0 || qpc <= 0 || qpc > now + 100000 || qpc < now - 10000000;
-        long first = estimated ? (now - origin) / 625 - count : (qpc - origin) / 625;
+        // 48 kHz does not divide the 10 MHz clock. Scale the absolute offset,
+        // not a rounded per-sample period, so the error never accumulates.
+        long first = ((estimated ? now : qpc) - origin) * Samples / 200000 - (estimated ? count : 0);
         // Preserve sample continuity across minor clock jitter; re-anchor at
         // gaps rather than concatenating audio across missing packets.
-        if (end >= 0 && (flags & Discontinuity) == 0 && Math.Abs(first - end) < (estimated ? 320 : 32)) first = end;
+        if (end >= 0 && (flags & Discontinuity) == 0 && Math.Abs(first - end) < (estimated ? Samples : Samples / 10)) first = end;
         end = first + count;
         if ((flags & Silent) != 0) return;
         long cursor = Math.Max(first, next * Samples);
@@ -197,8 +208,8 @@ sealed class PcmTimeline
             int offset = (int)(cursor % Samples);
             int take = (int)Math.Min(end - cursor, Samples - offset);
             byte[] frame;
-            if (!frames.TryGetValue(key, out frame)) frames.Add(key, frame = new byte[Samples * 2]);
-            Marshal.Copy(IntPtr.Add(data, (int)(cursor - first) * 2), frame, offset * 2, take * 2);
+            if (!frames.TryGetValue(key, out frame)) frames.Add(key, frame = new byte[Silence.Length]);
+            Marshal.Copy(IntPtr.Add(data, (int)(cursor - first) * width), frame, offset * width, take * width);
             cursor += take;
         }
     }

@@ -1,5 +1,7 @@
 # Friday
 
+插件 0.24.0-alpha.1：[Podcast 本地双轨录音、试录与中断恢复](docs/podcast.md)（Windows 预览，需更新原生组件，尚待设备验证）。
+
 v0.6 开发预览：[在工作台导入 DSH Meeting 转写、设置会议目标和动态议程](docs/import.md)。
 
 Friday 为 Agent 提供实时人类协作能力，从会议开始。**首个产品是 DeepSeek Harness（DSH）插件**：主持人直接操作工作台，回看讨论依据，按需让 DSH 接手分析和后续任务。CLI 留给开发与诊断，不是用户入口。

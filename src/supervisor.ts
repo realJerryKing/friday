@@ -2,7 +2,8 @@ import processes, {type ChildProcess} from 'node:child_process';
 import {accessSync,constants} from 'node:fs';
 import {delimiter,isAbsolute,join} from 'node:path';
 
-type Start={type:'start';pid:number;started:string;mic:boolean}|{type:'rehearse';mic:boolean};
+type Start={type:'start';pid:number;started:string;mic:boolean}|{type:'rehearse';mic:boolean}|
+  {type:'podcast';pid:number;started:string;mic:true;recordConsent:true;parent:string};
 type Command='pause'|'resume'|'stop';
 
 // fork defaults to the host executable (possibly Electron). Resolve Node without
@@ -44,6 +45,10 @@ export function launch(start:Start,event:(e:Record<string,unknown>)=>void,exit:(
   }
   function send(type:Command) {
     if(closed || stopping || terminating || !child) return;
+    if(start.type==='podcast'){
+      clearTimeout(timeout);
+      timeout=setTimeout(terminate,20000);
+    }
     if(type==='stop') {
       stopping=true;
       clearTimeout(timeout);
@@ -53,7 +58,8 @@ export function launch(start:Start,event:(e:Record<string,unknown>)=>void,exit:(
     post({type});
   }
   try {
-    child=processes.fork(new URL('../src/companion-worker.ts',import.meta.url),[],{
+    const worker=start.type==='podcast'?'../src/podcast-worker.ts':'../src/companion-worker.ts';
+    child=processes.fork(new URL(worker,import.meta.url),[],{
       execPath:externalNode(),execArgv:[],windowsHide:true,
       stdio:['ignore','ignore','ignore','ipc'],
       env:{SystemRoot:process.env.SystemRoot,WINDIR:process.env.WINDIR},
@@ -76,6 +82,7 @@ export function launch(start:Start,event:(e:Record<string,unknown>)=>void,exit:(
     const row=message as Record<string,unknown>;
     if(typeof row.kind!=='string') return;
     if(!stopping) clearTimeout(timeout);
+    if(!stopping && start.type==='podcast' && row.kind!=='end' && row.state!=='paused') timeout=setTimeout(terminate,20000);
     if(row.kind==='end') {
       ended=true;
       if(!stopping) timeout=setTimeout(terminate,12000);

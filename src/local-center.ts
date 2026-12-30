@@ -81,9 +81,12 @@ function restore(raw:unknown):Entry {
     plan:savedPlan===undefined?undefined:validatePlan(savedPlan),reads,chars,granted:false,citations:[],saved:true,saveError:false,restored:true,levels:{remote:0,mic:0}};
 }
 
-export function companion(deps:{launch:typeof launch;listSources:typeof listSources;preflight:typeof preflight;store?:Store}) {
+export function companion(deps:{launch:typeof launch;listSources:typeof listSources;preflight:typeof preflight;store?:Store;podcastRoot?:()=>string}) {
   const entries=new Map<string,Entry>();
-  const choices=new Map<string,{target:Source;expires:number}>();
+  const choices=new Map<string,{target:Source;expires:number;podcast:boolean}>();
+  type Recording={id:string;source:string;state:string;durationMs:number;dir?:string;levels?:unknown;
+    remainingSeconds?:number;lowSpace?:boolean;segment?:number;notice?:string};
+  let rec:Recording|undefined,recWorker:ReturnType<typeof launch>|undefined,recTarget:Source|undefined;
   let closed=false;
   let store=deps.store;
   let archiveError=false;
@@ -141,7 +144,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
     const exact=(...keys:string[])=>{if(Object.keys(args).some(k=>k!=='action'&&!keys.includes(k)))reject();};
     if(action==='status'){
       exact();
-      return {archiveError,meetings:Array.from(entries.values(),entry=>{
+      return {archiveError,...(rec?{podcast:structuredClone(rec)}:{}),meetings:Array.from(entries.values(),entry=>{
         const b=active(entry);
         const {rows,marks,epochs,target,worker,levels,shared,plan,brief,actions,...info}=entry;
         const prompt=entry.state==='streaming'?prompts.get(entry)?.current(Date.now()):undefined;
@@ -150,20 +153,75 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
           levels:{...levels},markCount:marks.size,sharedCount:shared?.size??0,count:rows.length,afterPause:epochs.at(-1)??0};
       }).reverse()};
     }
-    if(action==='sources'){
+    if(action==='sources'||action==='podcastSources'){
       exact();
-      const {windowsLocalReady,offlineRehearsalReady,hints}=deps.preflight();
-      let ready=windowsLocalReady,targets:Source[]=[];
+      const podcast=action==='podcastSources';
+      const {windowsLocalReady,windowsCaptureReady,offlineRehearsalReady,hints}=deps.preflight();
+      let ready=podcast?!!deps.podcastRoot&&windowsCaptureReady:windowsLocalReady,targets:Source[]=[];
       if(ready)try{targets=await discover();}catch{ready=false;hints.push('无法列出音源，请检查音频服务和音源组件。');}
       check();
       for(const [key,c] of choices)if(c.expires<Date.now())choices.delete(key);
       const sources=targets.slice(0,128).map(target=>{
         const token=randomUUID();
-        choices.set(token,{target,expires:Date.now()+300_000});
+        choices.set(token,{target,expires:Date.now()+300_000,podcast});
         return {id:token,name:target.name,active:target.active};
       });
       while(choices.size>512)choices.delete(choices.keys().next().value!);
       return {ready,hints,sources,rehearsalReady:offlineRehearsalReady};
+    }
+    if(action==='podcastStart'){
+      exact('sourceId','recordConsent','mic');
+      if(!deps.podcastRoot||!deps.preflight().windowsCaptureReady||args.recordConsent!==true||mic!==true||typeof sourceId!=='string')
+        reject('请检查采集组件并单独确认双轨录音授权。');
+      const choice=choices.get(sourceId);
+      if(!choice?.podcast||choice.expires<Date.now())reject('请刷新录音音源。');
+      choices.delete(sourceId);
+      const prior=choice.target;
+      const target=(await discover()).find(t=>t.pid===prior.pid&&t.started===prior.started&&t.name===prior.name);
+      check();
+      if(!target)reject('录音目标已改变，请重新确认。');
+      if(recWorker)reject('已有录音任务，请先停止。');
+      if([...entries.values()].some(m=>m.endedAt===undefined&&m.target&&m.mic&&m.target.pid!==target.pid))
+        reject('另一音源正在使用麦克风，请先结束对应转写。');
+      const view:Recording={id:randomUUID(),source:target.name,state:'connecting',durationMs:0};
+      let normal=false,ended=false;
+      function event(e:Record<string,unknown>){
+        if(closed||rec!==view||ended)return;
+        if(e.kind!=='recording'&&e.kind!=='end')return;
+        for(const key of ['durationMs','remainingSeconds','segment'] as const){
+          const n=e[key];if(typeof n==='number'&&Number.isSafeInteger(n)&&n>=0)view[key]=n;
+        }
+        if(typeof e.dir==='string')view.dir=e.dir;
+        if(typeof e.lowSpace==='boolean')view.lowSpace=e.lowSpace;
+        if(e.kind==='end'){
+          ended=true;normal=e.outcome==='stopped';view.state='stopping';view.levels=undefined;
+          if(!normal)view.notice=e.reason==='storage'?'写入失败，请检查磁盘和未封存的片段。':
+            e.reason==='format'?'双轨格式或时间异常，录音中断。':'录音中断，请检查采集组件、音源、设备与保存目录。';
+        }else if(view.state!=='stopping'&&(e.state==='paused'||e.state==='connecting'||e.state==='recording')){
+          if(view.state==='pausing'&&e.state!=='paused')return;
+          view.state=e.state;view.levels=e.levels;
+        }
+      }
+      function exit(){
+        if(closed||rec!==view)return;
+        ended=true;view.state=normal?'stopped':'interrupted';view.levels=undefined;
+        if(!normal)view.notice??='进程意外退出，请核对录音目录。';
+        recWorker=undefined;recTarget=undefined;
+      }
+      try{
+        recWorker=deps.launch({type:'podcast',pid:target.pid,started:target.started,mic:true,recordConsent:true,parent:deps.podcastRoot()},event,exit);
+      }catch{reject('无法创建录音目录或启动录音进程。');}
+      rec=view;recTarget=target;
+      return {id:view.id};
+    }
+    if(action==='podcastPause'||action==='podcastResume'||action==='podcastStop'){
+      exact('id');
+      if(!rec||!recWorker||id!==rec.id||rec.state==='stopping')reject('请刷新录音状态。');
+      if(action==='podcastPause'&&rec.state==='recording'){rec.state='pausing';recWorker.send('pause');}
+      else if(action==='podcastResume'&&rec.state==='paused'){rec.state='connecting';recWorker.send('resume');}
+      else if(action==='podcastStop'){rec.state='stopping';recWorker.send('stop');}
+      else reject('当前录音状态不支持该操作。');
+      return {id:rec.id};
     }
     if(action==='start'||action==='rehearse'){
       const rehearsal=action==='rehearse';
@@ -175,7 +233,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
       else {
         if(args.consent!==true||typeof sourceId!=='string'||!health.windowsLocalReady)reject('请先确认采集授权和本地环境。');
         const choice=choices.get(sourceId);
-        if(!choice||choice.expires<Date.now())reject('音源选择已过期，请刷新。');
+        if(!choice||choice.podcast||choice.expires<Date.now())reject('音源选择已过期，请刷新。');
         choices.delete(sourceId);
         const prior=choice.target;
         target=(await discover()).find(t=>t.pid===prior.pid&&t.started===prior.started&&t.name===prior.name);
@@ -184,6 +242,7 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
       }
       // No await from the resource check through registration: concurrent starts cannot double-book.
       const live=[...entries.values()].filter(m=>m.endedAt===undefined);
+      if(target&&mic&&recTarget&&recTarget.pid!==target.pid)reject('另一音源正在录音，请勿混用麦克风。');
       if(live.length>=3)reject('最多同时运行三场会议。');
       if(entries.size>=32)reject('请先导出并移除不再需要的会议。');
       if(target)for(const other of live){
@@ -466,5 +525,5 @@ export function companion(deps:{launch:typeof launch;listSources:typeof listSour
     if(m.saved){flush(m);if(m.saveError){m.granted=false;m.brief=undefined;unlink(m);reject('读取计数保存失败，已撤销授权。');}}
     return {...result,scope:history?'history':'current',readsRemaining:30-m.reads,interrupted:source.state==='interrupted',hasPauses:source.epochs.length>0};
   }
-  return {act,query,dispose(){closed=true;for(const m of entries.values()){if(pending.has(m.id))flush(m);m.worker?.dispose();}entries.clear();choices.clear();}};
+  return {act,query,dispose(){closed=true;recWorker?.send('stop');for(const m of entries.values()){if(pending.has(m.id))flush(m);m.worker?.dispose();}entries.clear();choices.clear();}};
 }

@@ -600,6 +600,7 @@ function restore(raw) {
 function companion(deps) {
   const entries = /* @__PURE__ */ new Map();
   const choices = /* @__PURE__ */ new Map();
+  let rec, recWorker, recTarget;
   let closed = false;
   let store = deps.store;
   let archiveError = false;
@@ -691,7 +692,7 @@ function companion(deps) {
     };
     if (action === "status") {
       exact();
-      return { archiveError, meetings: Array.from(entries.values(), (entry) => {
+      return { archiveError, ...rec ? { podcast: structuredClone(rec) } : {}, meetings: Array.from(entries.values(), (entry) => {
         const b = active(entry);
         const { rows, marks, epochs, target, worker, levels, shared, plan, brief, actions, ...info } = entry;
         const prompt = entry.state === "streaming" ? prompts.get(entry)?.current(Date.now()) : void 0;
@@ -711,10 +712,11 @@ function companion(deps) {
         };
       }).reverse() };
     }
-    if (action === "sources") {
+    if (action === "sources" || action === "podcastSources") {
       exact();
-      const { windowsLocalReady, offlineRehearsalReady, hints } = deps.preflight();
-      let ready = windowsLocalReady, targets = [];
+      const podcast = action === "podcastSources";
+      const { windowsLocalReady, windowsCaptureReady, offlineRehearsalReady, hints } = deps.preflight();
+      let ready = podcast ? !!deps.podcastRoot && windowsCaptureReady : windowsLocalReady, targets = [];
       if (ready) try {
         targets = await discover();
       } catch {
@@ -725,11 +727,80 @@ function companion(deps) {
       for (const [key, c] of choices) if (c.expires < Date.now()) choices.delete(key);
       const sources = targets.slice(0, 128).map((target) => {
         const token = randomUUID();
-        choices.set(token, { target, expires: Date.now() + 3e5 });
+        choices.set(token, { target, expires: Date.now() + 3e5, podcast });
         return { id: token, name: target.name, active: target.active };
       });
       while (choices.size > 512) choices.delete(choices.keys().next().value);
       return { ready, hints, sources, rehearsalReady: offlineRehearsalReady };
+    }
+    if (action === "podcastStart") {
+      let event = function(e) {
+        if (closed || rec !== view || ended) return;
+        if (e.kind !== "recording" && e.kind !== "end") return;
+        for (const key of ["durationMs", "remainingSeconds", "segment"]) {
+          const n = e[key];
+          if (typeof n === "number" && Number.isSafeInteger(n) && n >= 0) view[key] = n;
+        }
+        if (typeof e.dir === "string") view.dir = e.dir;
+        if (typeof e.lowSpace === "boolean") view.lowSpace = e.lowSpace;
+        if (e.kind === "end") {
+          ended = true;
+          normal = e.outcome === "stopped";
+          view.state = "stopping";
+          view.levels = void 0;
+          if (!normal) view.notice = e.reason === "storage" ? "写入失败，请检查磁盘和未封存的片段。" : e.reason === "format" ? "双轨格式或时间异常，录音中断。" : "录音中断，请检查采集组件、音源、设备与保存目录。";
+        } else if (view.state !== "stopping" && (e.state === "paused" || e.state === "connecting" || e.state === "recording")) {
+          if (view.state === "pausing" && e.state !== "paused") return;
+          view.state = e.state;
+          view.levels = e.levels;
+        }
+      }, exit = function() {
+        if (closed || rec !== view) return;
+        ended = true;
+        view.state = normal ? "stopped" : "interrupted";
+        view.levels = void 0;
+        if (!normal) view.notice ??= "进程意外退出，请核对录音目录。";
+        recWorker = void 0;
+        recTarget = void 0;
+      };
+      exact("sourceId", "recordConsent", "mic");
+      if (!deps.podcastRoot || !deps.preflight().windowsCaptureReady || args.recordConsent !== true || mic !== true || typeof sourceId !== "string")
+        reject("请检查采集组件并单独确认双轨录音授权。");
+      const choice = choices.get(sourceId);
+      if (!choice?.podcast || choice.expires < Date.now()) reject("请刷新录音音源。");
+      choices.delete(sourceId);
+      const prior = choice.target;
+      const target = (await discover()).find((t) => t.pid === prior.pid && t.started === prior.started && t.name === prior.name);
+      check2();
+      if (!target) reject("录音目标已改变，请重新确认。");
+      if (recWorker) reject("已有录音任务，请先停止。");
+      if ([...entries.values()].some((m2) => m2.endedAt === void 0 && m2.target && m2.mic && m2.target.pid !== target.pid))
+        reject("另一音源正在使用麦克风，请先结束对应转写。");
+      const view = { id: randomUUID(), source: target.name, state: "connecting", durationMs: 0 };
+      let normal = false, ended = false;
+      try {
+        recWorker = deps.launch({ type: "podcast", pid: target.pid, started: target.started, mic: true, recordConsent: true, parent: deps.podcastRoot() }, event, exit);
+      } catch {
+        reject("无法创建录音目录或启动录音进程。");
+      }
+      rec = view;
+      recTarget = target;
+      return { id: view.id };
+    }
+    if (action === "podcastPause" || action === "podcastResume" || action === "podcastStop") {
+      exact("id");
+      if (!rec || !recWorker || id !== rec.id || rec.state === "stopping") reject("请刷新录音状态。");
+      if (action === "podcastPause" && rec.state === "recording") {
+        rec.state = "pausing";
+        recWorker.send("pause");
+      } else if (action === "podcastResume" && rec.state === "paused") {
+        rec.state = "connecting";
+        recWorker.send("resume");
+      } else if (action === "podcastStop") {
+        rec.state = "stopping";
+        recWorker.send("stop");
+      } else reject("当前录音状态不支持该操作。");
+      return { id: rec.id };
     }
     if (action === "start" || action === "rehearse") {
       let event = function(e) {
@@ -812,7 +883,7 @@ function companion(deps) {
       } else {
         if (args.consent !== true || typeof sourceId !== "string" || !health.windowsLocalReady) reject("请先确认采集授权和本地环境。");
         const choice = choices.get(sourceId);
-        if (!choice || choice.expires < Date.now()) reject("音源选择已过期，请刷新。");
+        if (!choice || choice.podcast || choice.expires < Date.now()) reject("音源选择已过期，请刷新。");
         choices.delete(sourceId);
         const prior = choice.target;
         target = (await discover()).find((t) => t.pid === prior.pid && t.started === prior.started && t.name === prior.name);
@@ -820,6 +891,7 @@ function companion(deps) {
         if (!target) reject("应用已退出或重新启动，请重新选择音源。");
       }
       const live = [...entries.values()].filter((m3) => m3.endedAt === void 0);
+      if (target && mic && recTarget && recTarget.pid !== target.pid) reject("另一音源正在录音，请勿混用麦克风。");
       if (live.length >= 3) reject("最多同时运行三场会议。");
       if (entries.size >= 32) reject("请先导出并移除不再需要的会议。");
       if (target) for (const other of live) {
@@ -1153,6 +1225,7 @@ function companion(deps) {
   }
   return { act, query, dispose() {
     closed = true;
+    recWorker?.send("stop");
     for (const m of entries.values()) {
       if (pending.has(m.id)) flush(m);
       m.worker?.dispose();
@@ -1280,6 +1353,8 @@ function archive(dir) {
 
 // src/local-host.ts
 import { join as join4, isAbsolute as isAbsolute2 } from "node:path";
+import { mkdirSync as mkdirSync2 } from "node:fs";
+import { homedir } from "node:os";
 
 // src/sources.ts
 import { execFile } from "node:child_process";
@@ -1376,6 +1451,10 @@ function launch(start, event, exit) {
   }
   function send(type) {
     if (closed || stopping || terminating || !child) return;
+    if (start.type === "podcast") {
+      clearTimeout(timeout);
+      timeout = setTimeout(terminate, 2e4);
+    }
     if (type === "stop") {
       stopping = true;
       clearTimeout(timeout);
@@ -1384,7 +1463,8 @@ function launch(start, event, exit) {
     post({ type });
   }
   try {
-    child = processes.fork(new URL("../src/companion-worker.ts", import.meta.url), [], {
+    const worker = start.type === "podcast" ? "../src/podcast-worker.ts" : "../src/companion-worker.ts";
+    child = processes.fork(new URL(worker, import.meta.url), [], {
       execPath: externalNode(),
       execArgv: [],
       windowsHide: true,
@@ -1408,6 +1488,7 @@ function launch(start, event, exit) {
     const row = message;
     if (typeof row.kind !== "string") return;
     if (!stopping) clearTimeout(timeout);
+    if (!stopping && start.type === "podcast" && row.kind !== "end" && row.state !== "paused") timeout = setTimeout(terminate, 2e4);
     if (row.kind === "end") {
       ended = true;
       if (!stopping) timeout = setTimeout(terminate, 12e3);
@@ -1521,7 +1602,12 @@ if (false) {
 // src/local-host.ts
 function localHost(profile) {
   const store = profile && isAbsolute2(profile) ? archive(join4(profile, "data", "friday")) : void 0;
-  return companion({ launch, listSources, store, preflight: () => preflight({ dir: modelDir }) });
+  const podcastRoot = () => {
+    const dir = join4(homedir(), "Friday Podcasts");
+    mkdirSync2(dir, { recursive: true, mode: 448 });
+    return dir;
+  };
+  return companion({ launch, listSources, store, podcastRoot, preflight: () => preflight({ dir: modelDir }) });
 }
 export {
   PanelError,
